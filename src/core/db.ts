@@ -18,6 +18,13 @@ const sourceMuteTable = `CREATE TABLE IF NOT EXISTS source_mute (
 // Choices made on the page that override config defaults (triage and chat model/effort)
 const settingTable = `CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);`;
 
+// Calls flagged in the OE Copilot calendar and the chat prepared for each (core/calls.ts); event: the gateway's JSON of the call
+const callTable = `CREATE TABLE IF NOT EXISTS call_prep (
+  key TEXT PRIMARY KEY, event TEXT NOT NULL CHECK (json_valid(event)), client TEXT,
+  state TEXT NOT NULL CHECK (state IN ('scheduled','preparing','needs_you','ready','failed','cancelled')),
+  start_at TEXT NOT NULL, end_at TEXT NOT NULL, session_id TEXT, prompt_id TEXT, title TEXT, asking TEXT, error TEXT,
+  flagged INTEGER NOT NULL DEFAULT 1 CHECK (flagged IN (0,1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);`;
+
 // Per-ticket and per-batch lookups the page state runs on every poll
 const lookupIndexes = `
 CREATE INDEX IF NOT EXISTS message_conversation ON message(conversation);
@@ -301,6 +308,7 @@ export function openDb(path: string): DatabaseSync {
     refineConversation(db);
     refineBatch(db);
     db.exec(lookupIndexes);
+    db.exec(callTable);
     refineStageMarks(db);
     db.exec('PRAGMA journal_mode = WAL');
     return db;

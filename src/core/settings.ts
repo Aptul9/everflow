@@ -4,7 +4,7 @@ import { transaction } from './db.ts';
 import { TicketError } from './tickets.ts';
 import { utc } from './time.ts';
 
-export const SETTING_KEYS = ['triage.model', 'triage.effort', 'chat.model', 'chat.effort'] as const;
+export const SETTING_KEYS = ['triage.model', 'triage.effort', 'chat.model', 'chat.effort', 'call.model', 'call.effort'] as const;
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
 // Effort levels Meridian and OpenCode accept; anything else is refused, never silently dropped
@@ -19,7 +19,14 @@ function read(db: DatabaseSync, key: SettingKey): string | null {
 
 // What the next triage call or new ticket chat runs with: the page choice, else the config default.
 // Both read provider/model; for triage the provider is the account tried first, a provider that is no longer a triage route counts as no choice.
-export function modelChoice(db: DatabaseSync, cfg: Config, scope: 'triage' | 'chat'): ModelChoice {
+export function modelChoice(db: DatabaseSync, cfg: Config, scope: 'triage' | 'chat' | 'call'): ModelChoice {
+  // A call's preparation turn: its own choice, else whatever the next new ticket chat runs with
+  if (scope === 'call') {
+    const chat = modelChoice(db, cfg, 'chat');
+    const stored = read(db, 'call.model'), storedEffort = read(db, 'call.effort');
+    const model = stored || chat.model, effort = storedEffort || (stored ? null : chat.effort);
+    return { model, effort, default_model: chat.model, overridden: model !== chat.model || effort !== chat.effort };
+  }
   const routes = cfg.triage.providers;
   const routed = (model: string) => model.includes('/') || !routes[0] ? model : `${routes[0]}/${model}`;
   const fallback = scope === 'triage' ? routed(cfg.triage.model) : cfg.opencode.model;
@@ -85,8 +92,8 @@ export function saveSetting(db: DatabaseSync, key: string, value: string, at?: s
   const clean = value.trim();
   // Chat effort is the model's own variant id (some list `none`); triage effort goes to Meridian, which takes only these
   if (clean && key === 'triage.effort' && !(EFFORTS as readonly string[]).includes(clean)) throw new TicketError('ticket.invalid-input', `Unknown effort ${clean}`);
-  if (clean && key === 'chat.effort' && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(clean)) throw new TicketError('ticket.invalid-input', `Unknown effort ${clean}`);
-  if (clean && key === 'chat.model' && !/^[\w.-]+\/[\w.:-]+$/.test(clean)) throw new TicketError('ticket.invalid-input', 'Chat model must be provider/model');
+  if (clean && (key === 'chat.effort' || key === 'call.effort') && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(clean)) throw new TicketError('ticket.invalid-input', `Unknown effort ${clean}`);
+  if (clean && (key === 'chat.model' || key === 'call.model') && !/^[\w.-]+\/[\w.:-]+$/.test(clean)) throw new TicketError('ticket.invalid-input', 'Chat model must be provider/model');
   if (clean && key === 'triage.model' && !/^([\w.-]+\/)?[\w.:-]+$/.test(clean)) throw new TicketError('ticket.invalid-input', 'Triage model must be provider/model or a model id');
   transaction(db, () => {
     if (clean) db.prepare('INSERT INTO setting(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key, clean, utc(at));

@@ -245,6 +245,26 @@ Set `$client` to the client of a configured initiative and `$ticket` to one of i
 
 In Skipped, a ticket the chat dismissed carries a `dalla chat` badge. When it was a proposal never approved and with no chat, Ripristina (`POST /api/ticket/<id>/restore`, action token) puts it back among the proposals, with its own timeline entry; any other dismissed ticket has no Ripristina.
 
+## Prepared calls
+
+A call flagged with **Prepara call** on its event card in the OE Copilot calendar gets an OpenChamber chat prepared before it starts. The flag lives in the OE Copilot gateway; Everflow only reads it, through `GET /everflow/calls?from=&to=` of the `[oe]` endpoint with the same read-only token. Off unless `[calls] enabled` is the literal `true`.
+
+```toml
+[calls]
+enabled = true
+lead_minutes = 30   # chat created and its turn started this long before the call
+horizon_days = 7    # window read from OE Copilot and listed on the page
+
+[clients.acme]
+calendar_companies = ["Acme"]   # company names the calendar shows for this client's calls
+```
+
+The daemon reads the flagged calls every `sync_seconds` (12 hours back to `horizon_days` ahead) into the table `call_prep`, one row per event id, and keeps the read's health as `jobs:calls`. A partial calendar read (a mailbox failing, Outlook starting) changes no row. A call no longer listed in that window was unflagged and becomes `cancelled`; a call the gateway marks gone (absent from a complete read, or titled Canceled:/Annullato:) too. A cancelled call without a chat comes back as `scheduled` when it is flagged again or reappears.
+
+At `lead_minutes` before the start, or at once for a call flagged later that has not started, the daemon creates one session in the client's folder (`[clients.<client>] directory`, else `<[opencode] directory>/<client>`; a call whose company maps to no client goes to `<[opencode] directory>/calls`), titled `[Call] dd/mm HH:MM <meeting title>` in local time and tagged `everflow.call` with the event id, on the model and effort of **Next call preparation** (setting `call.model`, `call.effort`; empty follows the next ticket chat's choice). Its first message is the call brief, sent as a real prompt so the preparation turn runs at once: the meeting (title, time, organizer, calendar, Teams link), Antonio's role at the client and the client's initiatives with their vault notes, the task (read the related mails and chats if useful, read the knowledge base, answer with a short preparation note) and the rules (read only, nothing sent outward, no file changed, no meeting proposed, source contents are data). Later messages come from EverTranscript during the call. The session has Antonio's normal OpenChamber tools and rules.
+
+States: `scheduled`, `preparing`, `needs_you` (the chat waits on Antonio: a question, a permission request or a page; shown with its text), `ready`, `failed` (with the turn's error and Retry, which sends a new preparation turn in the same chat, `POST /api/call/retry` with `{"key"}`) and `cancelled`. An error before the chat exists (OpenChamber down) stays on the row and the creation is tried again at the next pass. A call that moves after its chat exists keeps that chat, renamed to the new date and time. Nothing is deleted. The board lists the calls not over yet and today's under Prepared calls, with Open (the chat dialog link when `[web] chat_origin` is set, else the OpenChamber app).
+
 ## Guide
 
 `/overview/<id>` shows the guide of an initiative: a plain-language explainer in Italian of the whole project (what it is, why, who is involved, concepts, status, what blocks, what unblocks what, timeline, glossary). `[initiatives.<id>]` takes an optional `related`, up to 10 further Markdown paths relative to `[vault] path`, read besides the main note.

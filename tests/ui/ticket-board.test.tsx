@@ -36,6 +36,32 @@ test('a long column shows eight cards, then more on demand and back to eight', a
   expect(within(screen.getByRole('region', { name: 'Needs you (2)' })).queryByRole('button', { name: /^Show/ })).toBeNull();
 });
 
+test('prepared calls list their state with Open in the app, and Retry on a failed one posts its key', async () => {
+  fetcher.mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? Response.json({ call: 'AAMk/1+=' }) : new Response(null, { status: 304 }));
+  const state = uiState();
+  const base = { end_at: '2026-11-06T11:00:00Z', client: 'acme', session_title: null, asking: null, error: null };
+  state.calls_enabled = true;
+  state.calls = [
+    { ...base, key: 'AAMk/1+=', title: 'Weekly sync', start_at: '2026-11-06T10:00:00Z', state: 'failed', session_id: 'ses_9', session_title: '[Call] 06/11 11:00 Weekly sync', error: 'Rate limited' },
+    { ...base, key: 'later', title: 'Planning', start_at: '2026-11-06T15:00:00Z', state: 'scheduled', session_id: null },
+  ];
+  board(state);
+  const section = screen.getByRole('region', { name: 'Prepared calls (2)' });
+  expect(section.textContent).toContain('Failed');
+  expect(section.textContent).toContain('Rate limited');
+  expect(within(section).getByRole('link', { name: 'Open the chat of Weekly sync' }).getAttribute('href')).toBe('openchamber://session/ses_9');
+  expect(within(section).queryByRole('link', { name: 'Open the chat of Planning' })).toBeNull();
+  expect(within(section).queryByRole('button', { name: 'Retry Planning' })).toBeNull();
+  await userEvent.click(within(section).getByRole('button', { name: 'Retry Weekly sync' }));
+  const post = fetcher.mock.calls.find(([, init]) => init?.method === 'POST')!;
+  expect(String(post[0])).toBe('/api/call/retry');
+  expect(JSON.parse(String(post[1]!.body))).toEqual({ key: 'AAMk/1+=' });
+  state.calls_enabled = false;
+  cleanup();
+  board(state);
+  expect(screen.queryByRole('region', { name: /Prepared calls/ })).toBeNull();
+});
+
 test('a healthy Google Chat source shows no coverage warning: recent-topic reads are its normal state', () => {
   const state = uiState();
   state.health.push(Object.assign({ dependency: 'gchat', scope: 'source' as const, state: 'ok' as const, since: null, last_ok: null, last_error: null }, { coverage: 'recent-topics' as const, observed_at: '2026-11-07T10:00:00Z' }));
