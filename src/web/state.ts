@@ -6,6 +6,7 @@ import { chatDirectory, clientsFor, sourceAccounts, sourceEnabled } from '../cor
 import { batchClients, batchMessages, batchPaused, boardColumn, detail, feedback, MUTE_FOREVER, parseWhy, pausedInputs, restorable } from '../core/tickets.ts';
 import type { Column, Message, Stage } from '../core/tickets.ts';
 import { modelChoice, readModelOptions } from '../core/settings.ts';
+import { callViews } from '../core/calls.ts';
 import { calendarDay, utc } from '../core/time.ts';
 import type { Health, OverviewState, Reference, SkippedBatch, SourceMessage, TicketCard, TicketDetail, TriageBatch } from '../lib/web-types.ts';
 import { relayAttachment } from './message-attachment.ts';
@@ -94,6 +95,9 @@ function health(db: DatabaseSync, cfg: Config): Health[] {
   return [...result.values()].sort((a, b) => a.dependency.localeCompare(b.dependency));
 }
 
+// The page reads without refining the schema: a database the daemon has not opened since calls exist has no table yet
+const hasCalls = (db: DatabaseSync) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='call_prep'").get() !== undefined;
+
 export function readState(db: DatabaseSync, cfg: Config, at = new Date()): OverviewState {
   const day = calendarDay(at);
   const groups: OverviewState['groups'] = { needs_you: [], working: [], waiting_them: [], failed: [], done_today: [], skipped: [] };
@@ -160,7 +164,8 @@ export function readState(db: DatabaseSync, cfg: Config, at = new Date()): Overv
     .map((row) => ({ id: Number(row.id), batch: row.batch === null ? null : Number(row.batch), at: String(row.at),
       raw: row.raw as string | null, parse_error: row.reason as string | null }));
   return { tickets_enabled: cfg.tickets.enabled === true, chats_enabled: cfg.chats.enabled === true, day, groups, initiatives, skipped, triaging, agents,
-    models: { triage: modelChoice(db, cfg, 'triage'), chat: modelChoice(db, cfg, 'chat'), options: readModelOptions(db), triage_routes: cfg.triage.providers }, chat_project: basename(cfg.opencode.directory || ''),
+    models: { triage: modelChoice(db, cfg, 'triage'), chat: modelChoice(db, cfg, 'chat'), call: modelChoice(db, cfg, 'call'), options: readModelOptions(db), triage_routes: cfg.triage.providers },
+    calls_enabled: cfg.calls.enabled === true, calls: cfg.calls.enabled && hasCalls(db) ? callViews(db, at) : [], chat_project: basename(cfg.opencode.directory || ''),
     chat_projects: Object.fromEntries(Object.keys(cfg.clients).map((client) => [client, basename(chatDirectory(cfg, client))])), muted,
     ...(cfg.web.chat_origin ? { chat_origin: cfg.web.chat_origin } : {}),
     health: health(db, cfg), problems: { jobs, quarantine, triage }, feedback: feedback(db) };

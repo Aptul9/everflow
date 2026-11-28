@@ -7,6 +7,7 @@ import type { Readable } from 'node:stream';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { Config } from './config.ts';
+import { callPass } from './calls.ts';
 import { archive, collect, forward, startChat, sync } from './chat.ts';
 import type { ChatOptions } from './chat.ts';
 import { transaction } from './db.ts';
@@ -430,6 +431,17 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
       .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'explainer.refresh-failed', ...failureFields(error, 'explainer.refresh') }); })
       .finally(() => { guideRun = undefined; });
   };
+  // Calls flagged in the OE Copilot calendar: one pass at a time, the calendar read every sync_seconds
+  let callRun: Promise<void> | undefined, callsReadAt = 0;
+  const calls = new AbortController();
+  const refreshCalls = () => {
+    if (callRun || stopped || !cfg.calls.enabled) return;
+    const readNow = Date.now() - callsReadAt >= cfg.jobs.sync_seconds * 1000;
+    if (readNow) callsReadAt = Date.now();
+    callRun = callPass(db, cfg, { peer: () => connect(cfg), signal: calls.signal, readNow })
+      .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'calls.refresh-failed', ...failureFields(error, 'calls.refresh') }); })
+      .finally(() => { callRun = undefined; });
+  };
   // Meridian says whether each triage account can serve; a local read, no tokens
   const checkAccounts = () => {
     if (checking || !cfg.tickets.enabled || Date.now() - checkedAt < checkEvery) return;
@@ -445,6 +457,7 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
     try {
       stage = 'runtime.models'; refreshModels(); checkAccounts();
       stage = 'runtime.initiatives'; refreshOverview(); refreshGuide();
+      stage = 'runtime.calls'; refreshCalls();
       stage = 'runtime.schedule';
       schedule(db, cfg);
       // A repair sweep over every chat: once per interval, not after each finished job
@@ -502,8 +515,8 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
   const heartbeatTimer = setInterval(beat, cfg.jobs.heartbeat_seconds * 1000);
   interval.unref(); heartbeatTimer.unref();
   const close = () => closing ??= (async () => {
-    stopped = true; clearInterval(interval); clearInterval(heartbeatTimer); summaries.abort(); explanations.abort();
-    await bounded(Promise.allSettled([summaryRun, guideRun].filter((run): run is Promise<void> => !!run)), 5000, 'initiatives.stop-timeout');
+    stopped = true; clearInterval(interval); clearInterval(heartbeatTimer); summaries.abort(); explanations.abort(); calls.abort();
+    await bounded(Promise.allSettled([summaryRun, guideRun, callRun].filter((run): run is Promise<void> => !!run)), 5000, 'initiatives.stop-timeout');
     retitler?.close(); await events?.close();
     for (const active of inFlight.values()) active.controller.abort();
     for (const { child } of watchers) if (child.connected) child.send({ type: 'everflow.stop' }, () => {});

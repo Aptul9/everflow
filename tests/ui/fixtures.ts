@@ -30,9 +30,11 @@ export function uiState(): OverviewState {
     agents: [],
     models: { triage: { model: 'first/claude-haiku-5-5', effort: null, default_model: 'first/claude-haiku-5-5', overridden: false },
       chat: { model: 'meridian-auto/claude-opus-5-5', effort: null, default_model: 'meridian-auto/claude-opus-5-5', overridden: false },
+      call: { model: 'meridian-auto/claude-opus-5-5', effort: null, default_model: 'meridian-auto/claude-opus-5-5', overridden: false },
       // Fresh lists, so the page does not ask the daemon for new ones in unrelated tests
       options: { chat: [], accounts: {}, at: new Date(Date.now() + 86_400_000).toISOString(), error: null, requested_at: null },
       triage_routes: ['first'] },
+    calls_enabled: false, calls: [],
     chat_project: 'Vault',
     muted: [],
     health: [

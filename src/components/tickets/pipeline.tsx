@@ -85,7 +85,7 @@ function Picker(props: { label: string; value: string; items: PickItem[]; onPick
 
 // Model and effort the next triage call or the next new ticket chat starts with; empty picks the config default.
 // A model runs on the account of its provider; triage tries that account first and fails over to the others on its own.
-function ModelPicker(props: { scope: 'triage' | 'chat'; choice: Choice; options: ModelOption[]; accounts: Record<string, string>;
+function ModelPicker(props: { scope: 'triage' | 'chat' | 'call'; choice: Choice; options: ModelOption[]; accounts: Record<string, string>;
   disabled: boolean; post: PausePost; error?: string | undefined }) {
   const { scope, choice } = props;
   const list = props.options.some((option) => option.id === choice.model) ? props.options
@@ -98,9 +98,9 @@ function ModelPicker(props: { scope: 'triage' | 'chat'; choice: Choice; options:
   const provider = split(choice.model).provider;
   const models = list.map((option) => ({ value: option.id, label: option.name, detail: split(option.id).model,
     group: split(option.id).provider && name(split(option.id).provider!), ...(option.id === choice.default_model ? { tag: 'default' } : {}) }));
-  const what = scope === 'triage' ? 'Triage' : 'Chat';
+  const what = scope === 'triage' ? 'Triage' : scope === 'call' ? 'Call preparation' : 'Chat';
   return <div className="mt-2 border-t pt-2">
-    <p className="mb-1 text-[11px] text-muted-foreground">{scope === 'triage' ? 'Next triage call' : 'Next new ticket chat'}</p>
+    <p className="mb-1 text-[11px] text-muted-foreground">{scope === 'triage' ? 'Next triage call' : scope === 'call' ? 'Next call preparation' : 'Next new ticket chat'}</p>
     <div className="grid min-w-0 gap-1.5">
       <Picker label={`${what} model`} value={choice.model} items={models} disabled={props.disabled} search="Search models"
         onPick={(model) => {
@@ -282,7 +282,7 @@ export function Pipeline({ state, expired = false, pending = new Set(), errors =
     asked.current = true;
     void post('setting:refresh', '/api/setting', { refresh: true }).catch(() => {});
   }, [shown, expired, state.tickets_enabled, options.at, options.requested_at, post]);
-  const pickerError = (scope: 'triage' | 'chat') => errors[`setting:${scope}.model`] ?? errors[`setting:${scope}.effort`] ?? options.error ?? undefined;
+  const pickerError = (scope: 'triage' | 'chat' | 'call') => errors[`setting:${scope}.model`] ?? errors[`setting:${scope}.effort`] ?? options.error ?? undefined;
   // Triage offers the chat models of its own accounts; Meridian takes only the shared effort levels
   const triageOptions = options.chat.filter((option) => state.models.triage_routes.includes(option.id.slice(0, option.id.indexOf('/'))))
     .map((option) => ({ ...option, efforts: option.efforts.filter((effort) => EFFORTS.includes(effort)) }));
@@ -418,6 +418,7 @@ export function Pipeline({ state, expired = false, pending = new Set(), errors =
           </ul>
           <Agents agents={state.agents} kind="chat" />
           <ModelPicker scope="chat" choice={state.models.chat} options={options.chat} accounts={options.accounts} disabled={pickerDisabled} post={post} error={pickerError('chat')} />
+          {state.calls_enabled && <ModelPicker scope="call" choice={state.models.call} options={options.chat} accounts={options.accounts} disabled={pickerDisabled} post={post} error={pickerError('call')} />}
         </Node>
       </Stage>
     </div>}

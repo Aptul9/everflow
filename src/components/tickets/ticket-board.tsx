@@ -1,9 +1,9 @@
 'use client';
 
-import { Bell, BellOff, ExternalLink, Keyboard, LogOut, MessagesSquare, RefreshCw, Search, TriangleAlert, WifiOff } from 'lucide-react';
+import { Bell, BellOff, ExternalLink, Keyboard, LogOut, MessagesSquare, PhoneCall, RefreshCw, Search, TriangleAlert, WifiOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { groups } from '../../lib/web-types.ts';
-import type { OverviewState } from '../../lib/web-types.ts';
+import type { OverviewState, PreparedCall } from '../../lib/web-types.ts';
 import { cn } from '../../lib/utils.ts';
 import { Alert, AlertDescription, AlertTitle } from '../ui/alert.tsx';
 import { Badge } from '../ui/badge.tsx';
@@ -30,6 +30,42 @@ function MutedChats(props: { state: OverviewState; expired: boolean; pending: Re
           {props.state.tickets_enabled && <Button type="button" variant="outline" size="sm" className="h-8" aria-label={`Unmute ${chat.title ?? `chat ${chat.id}`}`}
             disabled={props.expired || props.pending.has(key)} onClick={() => { void props.post(key, `/api/conversation/${chat.id}/unmute`).catch(() => {}); }}>
             <Bell aria-hidden="true" />Unmute</Button>}
+          {props.errors[key] && <p role="alert" className="w-full text-destructive">{props.errors[key]}</p>}
+        </li>;
+      })}
+    </ul>
+  </section>;
+}
+
+const CALL_STATE: Record<PreparedCall['state'], [string, string]> = {
+  scheduled: ['Scheduled', 'text-muted-foreground'], preparing: ['Preparing', 'text-primary'], needs_you: ['Needs you', 'text-warning'],
+  ready: ['Ready', 'text-success'], failed: ['Failed', 'text-destructive'], cancelled: ['Cancelled', 'text-muted-foreground line-through'],
+};
+
+// Calls flagged with "Prepara call" in the OE Copilot calendar; flagging stays there
+function PreparedCalls(props: { state: OverviewState; expired: boolean; pending: ReadonlySet<string>; errors: Record<string, string>; post: Post }) {
+  const { calls, chat_origin: origin } = props.state;
+  if (!props.state.calls_enabled || !calls.length) return null;
+  return <section aria-label={`Prepared calls (${calls.length})`} className="rounded-lg border bg-card px-3 py-2.5 shadow-xs">
+    <h2 className="flex items-center gap-2 text-sm font-semibold"><PhoneCall aria-hidden="true" className="size-4 text-muted-foreground" />Prepared calls<span className="text-xs font-normal text-muted-foreground">{calls.length}</span></h2>
+    <ul className="mt-1.5 divide-y divide-border/60">
+      {calls.map((call) => {
+        const key = `call:${call.key}:retry`;
+        const [label, tone] = CALL_STATE[call.state];
+        const link = call.session_id && (origin ? `${origin}/?session=${encodeURIComponent(call.session_id)}` : `openchamber://session/${encodeURIComponent(call.session_id)}`);
+        return <li key={call.key} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-xs">
+          <span className="shrink-0 tabular-nums text-muted-foreground"><Time value={call.start_at} /></span>
+          <span className="min-w-0 truncate font-medium">{call.title}</span>
+          {call.client && <span className="shrink-0 text-muted-foreground">{call.client}</span>}
+          <span className={cn('ml-auto shrink-0 font-medium', tone)}>{label}</span>
+          {link && <Button asChild variant="outline" size="sm" className="h-8">
+            <a href={link} {...(origin ? { target: '_blank', rel: 'noopener' } : {})} aria-label={`Open the chat of ${call.title}`}><MessagesSquare aria-hidden="true" />Open</a>
+          </Button>}
+          {(call.state === 'failed' || call.error) && call.state !== 'cancelled' && <Button type="button" variant="outline" size="sm" className="h-8" aria-label={`Retry ${call.title}`}
+            disabled={props.expired || props.pending.has(key)} onClick={() => { void props.post(key, '/api/call/retry', { key: call.key }).catch(() => {}); }}>
+            <RefreshCw aria-hidden="true" />Retry</Button>}
+          {call.asking && <p className="w-full text-warning">{call.asking}</p>}
+          {call.error && <p className="w-full text-destructive">{call.error}</p>}
           {props.errors[key] && <p role="alert" className="w-full text-destructive">{props.errors[key]}</p>}
         </li>;
       })}
@@ -123,6 +159,7 @@ export function TicketBoard(props: { initialState: OverviewState; initialEtag: s
       <Pipeline state={state} expired={expired} pending={pending} errors={errors} post={post} />
       <Problems state={state} expired={expired} pending={pending} errors={errors} post={post} />
       <MutedChats state={state} expired={expired} pending={pending} errors={errors} post={post} />
+      <PreparedCalls state={state} expired={expired} pending={pending} errors={errors} post={post} />
 
       <TicketColumns id="tickets" board={board} title="Board" columns={columns} query={query}
         summary={(shown) => needle ? `${shown} matching "${needle}"` : `${tickets.length} tickets today, ${state.skipped.length} skipped batches`} />

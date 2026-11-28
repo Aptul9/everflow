@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { approve } from '../core/approval.ts';
+import { retryCall } from '../core/calls.ts';
 import { transaction } from '../core/db.ts';
 import { markSeen, readGuide, readInitiatives, requestExplainer, requestRefresh, setDismissed, setFlagged } from '../core/initiative-state.ts';
 import { retry, startNow } from '../core/jobs.ts';
@@ -262,6 +263,21 @@ export async function clientChatPost(request: Request, client: string, action: s
     if (!current.clientChat) throw new HttpError(404, 'chat.off', 'OpenChamber web is not configured');
     if (!current.config.chats.enabled) throw new HttpError(409, 'chats.disabled', 'Chats off');
     const result = await (action === 'open' ? current.clientChat.open(client) : current.clientChat.status(client)).catch(fromChat);
+    return Response.json(result, { headers: { 'cache-control': 'no-store' } });
+  } catch (error) { return errorResponse(error); }
+}
+
+// Retry on a prepared call that failed: its chat gets a new preparation turn at the daemon's next pass
+// The key is the calendar event id, which carries / + =, so it travels in the body
+export async function callPost(request: Request, action: string): Promise<Response> {
+  try {
+    const current = instance();
+    guardPost(request.headers, current);
+    const { key } = await body(request, z.strictObject({ key: z.string().min(1).max(1_000) })) as { key: string };
+    if (action !== 'retry') throw new HttpError(404, 'action.not-found', 'Action not found');
+    if (!current.config.calls.enabled) throw new HttpError(409, 'calls.disabled', 'Prepared calls off');
+    let result: { call: string };
+    try { result = withDatabase(true, (db) => ({ call: retryCall(db, key) })); } catch (error) { fromChat(error); }
     return Response.json(result, { headers: { 'cache-control': 'no-store' } });
   } catch (error) { return errorResponse(error); }
 }

@@ -135,6 +135,20 @@ export interface MutedConversation {
   forever: boolean;
 }
 
+// A call flagged with "Prepara call" in the OE Copilot calendar and the chat prepared for it (core/calls.ts)
+export interface PreparedCall {
+  key: string;
+  title: string;
+  start_at: string;
+  end_at: string;
+  client: string | null;
+  state: 'scheduled' | 'preparing' | 'needs_you' | 'ready' | 'failed' | 'cancelled';
+  session_id: string | null;
+  session_title: string | null;
+  asking: string | null;
+  error: string | null;
+}
+
 export interface OverviewState {
   tickets_enabled: boolean;
   chats_enabled: boolean;
@@ -147,7 +161,11 @@ export interface OverviewState {
   agents: Agent[];
   // Model and effort the next triage call and the next new ticket chat use, and what the pickers can offer.
   // triage_routes: providers triage tries in order, so the account its model runs on
-  models: { triage: ModelChoice; chat: ModelChoice; options: ModelOptions; triage_routes: string[] };
+  // call: the preparation turn of a flagged call, the chat's choice unless set
+  models: { triage: ModelChoice; chat: ModelChoice; call: ModelChoice; options: ModelOptions; triage_routes: string[] };
+  // [calls] enabled: the flagged calls not over yet, and today's, by start
+  calls_enabled: boolean;
+  calls: PreparedCall[];
   // Folder name of the OpenChamber project that holds ticket chats, and per client where it has its own
   chat_project: string;
   chat_projects?: Record<string, string>;

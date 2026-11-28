@@ -41,6 +41,13 @@ const configSchema = z.looseObject({
   db: z.looseObject({ path: z.string().min(1) }),
   tickets: rollout,
   chats: rollout,
+  // Calls flagged with "Prepara call" in the OE Copilot calendar: each gets a chat prepared lead_minutes before it starts
+  calls: z.looseObject({
+    enabled: z.preprocess((value) => value === true, z.boolean()),
+    lead_minutes: positive.max(1_440).default(30),
+    // Window read from OE Copilot and listed on the page
+    horizon_days: positive.max(31).default(7),
+  }).prefault({ enabled: false }),
   vault: z.looseObject({ path: z.string().min(1).default('.'), guide: z.string().max(4_000).default('') }).prefault({}),
   opencode: z.looseObject({
     url: z.string().default(''), directory: z.string().min(1).default('.'), model: z.string().default(''),
@@ -83,6 +90,8 @@ const configSchema = z.looseObject({
     directory: z.string().min(1).optional(),
     // What is Antonio's work at this client, for triage (trusted text in its system prompt)
     role: z.string().max(2_000).optional(),
+    // Company names the OE Copilot calendar shows for this client's calls
+    calendar_companies: z.array(z.string().min(1)).optional(),
   })).default({}),
   // Initiatives on the Overview page: larger pieces of work, each summed up from its vault note. None configured, none run
   initiatives: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'initiative ids are kebab-case'), z.strictObject({
