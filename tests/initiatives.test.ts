@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { openDb } from '../src/core/db.ts';
 import { localTime, markSeen, noteContext, noteSectionList, parseSummary, proposeTickets, readInitiatives, reconcileTickets, refreshDue, refreshInitiatives, relatedNotes, requestRefresh, workingDays } from '../src/core/initiatives.ts';
-import { createTicket } from '../src/core/tickets.ts';
+import { createTicket, refreshClose } from '../src/core/tickets.ts';
 import type { InitiativeSource } from '../src/lib/web-types.ts';
 import { kbFixture, provider, scriptedPeer } from './kb-support.ts';
 
@@ -386,4 +386,58 @@ test('reconcile with no open AI ticket makes no provider call', async () => {
   await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: '{"verdicts":[]}' }] } }));
   expect(await reconcileTickets(cfg, db, 'demo', { providers: { first: provider(peer.baseURL) } })).toEqual({ closed: [], reworded: [], waits: [], answered: [], dropped: 0 });
   expect(peer.requests).toHaveLength(0);
+});
+
+test('the summary keeps you and push lines resting on a source; push needs the log entry of the ask and counts working days since', () => {
+  const sources = new Map<string, InitiativeSource>([['L1', { id: 'L1', date: '2026-11-18', text: 'e1' }], ['L3', { id: 'L3', date: '2026-11-11', text: 'e3' }],
+    ['L4', { id: 'L4', date: '2026-11-17', text: 'e4' }], ['S1', { id: 'S1', date: '', text: 'status' }]]);
+  const summary = parseSummary(JSON.stringify({ state: 'needs_you', headline: 'h', now: [{ text: 'Programme in wave 1', src: ['S1'] }],
+    you: [{ text: 'Ask Spiros for the load', why: 'Anthony is out', src: ['L1'] }, { text: 'Invented', why: '', src: ['L99'] }],
+    push: [{ who: 'Bob', what: 'review', src: ['L4'] }, { who: 'Rashid', what: 'SAP export', src: ['L1', 'L3'] }, { who: 'Status only', what: 'x', src: ['S1'] }] }),
+  sources, 'm', 3, { today: '2026-11-18', total: 4 });
+  expect(summary.now.map((line) => line.text)).toEqual(['Programme in wave 1']);
+  expect(summary.you).toEqual([{ text: 'Ask Spiros for the load', why: 'Anthony is out', sources: [sources.get('L1')] }]);
+  expect(summary.push!.map((item) => [item.who, item.what, item.asked, item.days])).toEqual([['Rashid', 'SAP export', '2026-11-11', 5], ['Bob', 'review', '2026-11-17', 1]]);
+  expect(summary).toMatchObject({ rejected: 2, entries: 3, total: 4 });
+});
+
+test('a run reconciles first, then sums up and proposes; the summary reads the status and related notes', async () => {
+  const { cfg } = fixture();
+  cfg.overview.propose_tickets = true;
+  using db = openDb(cfg.db.path);
+  addTicket(db, 'Old proposal');
+  const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
+  await using peer = await scriptedPeer((body) => {
+    const system = String((body as { system?: string }).system ?? '');
+    const text = system.includes('open tickets of one initiative') ? '{"verdicts":[]}' : system.includes('ticket list') ? '{"tickets":[],"waits":[],"answered":[]}' : JSON.stringify(good);
+    return { body: { content: [{ type: 'text', text }] } };
+  });
+  await refreshInitiatives(cfg, db, { providers: { first: provider(peer.baseURL) } });
+  expect(peer.requests.map((request) => String(request.system).includes('open tickets of one initiative') ? 'reconcile' : String(request.system).includes('ticket list') ? 'propose' : 'summary'))
+    .toEqual(['reconcile', 'summary', 'propose']);
+  const data = JSON.parse(peer.requests[1]!.messages[0]!.content as string);
+  expect(data.note.map((section: { id: string; title: string }) => [section.id, section.title])).toEqual([['S1', 'status'], ['S2', 'goal'], ['S3', 'blockers']]);
+  expect(data.related).toEqual([]);
+  expect(JSON.parse(String(db.prepare("SELECT value FROM setting WHERE key='initiative.reconciled:demo'").get()!.value))).toMatchObject({ closed: [], dropped: 0, error: null });
+});
+
+test('a failed reconcile is recorded and the summary of the same run still lands', async () => {
+  const { cfg } = fixture();
+  using db = openDb(cfg.db.path);
+  addTicket(db, 'Old proposal');
+  const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
+  await using peer = await scriptedPeer((body) => ({ body: { content: [{ type: 'text', text: String((body as { system?: string }).system ?? '').includes('open tickets of one initiative') ? 'broken' : JSON.stringify(good) }] } }));
+  await refreshInitiatives(cfg, db, { providers: { first: provider(peer.baseURL) } });
+  expect(readInitiatives(db, cfg).initiatives[0]).toMatchObject({ error: null, summary: { headline: 'h' } });
+  expect(JSON.parse(String(db.prepare("SELECT value FROM setting WHERE key='initiative.reconciled:demo'").get()!.value))).toMatchObject({ closed: [], error: expect.stringContaining('Reconcile verdicts are not valid JSON') });
+});
+
+test('the proposer sees the tickets the refresh closed, with the reason', async () => {
+  const { cfg } = fixture();
+  using db = openDb(cfg.db.path);
+  const old = addTicket(db, 'Push repo');
+  refreshClose(db, old, 'done', 'Done: pushed (2026-11-18 09:50)');
+  await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: '{"tickets":[],"waits":[],"answered":[]}' }] } }));
+  await proposeTickets(cfg, db, 'demo', { providers: { first: provider(peer.baseURL) } });
+  expect(JSON.parse(peer.requests[0]!.messages[0]!.content as string).existing_tickets).toEqual([{ id: `T${old}`, title: 'Push repo', lifecycle: 'done', closed_reason: 'Done: pushed (2026-11-18 09:50)' }]);
 });

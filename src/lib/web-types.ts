@@ -175,10 +175,15 @@ export interface InitiativeLine { text: string; sources: InitiativeSource[] }
 // owes them: that person owes Antonio or the work; owes you: Antonio owes them. since: the day it began, days: working days since
 export interface InitiativeWait extends InitiativeLine { who: string; owes: 'you' | 'them'; since: string; days: number }
 export type InitiativeStateName = 'moving' | 'waiting_them' | 'needs_you' | 'stuck' | 'quiet';
+// you: a step Antonio owes now and why now. push: who owes him an answer he asked for, since the day of the ask (asked),
+// working days since (days)
+export interface InitiativeStep extends InitiativeLine { why: string }
+export interface InitiativePush { who: string; what: string; asked: string; days: number; sources: InitiativeSource[] }
+// you, push and total are absent from summaries stored before they existed
 export interface InitiativeSummary {
-  state: InitiativeStateName; headline: string; now: InitiativeLine[];
-  // rejected: lines dropped for citing no offered source; entries: log entries offered
-  rejected: number; entries: number; model: string;
+  state: InitiativeStateName; headline: string; now: InitiativeLine[]; you?: InitiativeStep[]; push?: InitiativePush[];
+  // rejected: lines dropped for citing no offered source; entries: log entries offered; total: log entries of the window before the cap
+  rejected: number; entries: number; total?: number; model: string;
 }
 // waits: one per ticket of the initiative waiting on someone, who from its STATUS line "<who>: <text>"
 export interface InitiativeView {
