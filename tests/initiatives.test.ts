@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { openDb } from '../src/core/db.ts';
 import { localTime, markSeen, noteContext, noteSectionList, parseSummary, proposeTickets, readInitiatives, reconcileTickets, refreshDue, refreshInitiatives, relatedNotes, requestRefresh, workingDays } from '../src/core/initiatives.ts';
 import { createTicket, refreshClose } from '../src/core/tickets.ts';
+import { readState } from '../src/web/state.ts';
 import type { InitiativeSource } from '../src/lib/web-types.ts';
 import { kbFixture, provider, scriptedPeer } from './kb-support.ts';
 
@@ -440,4 +441,19 @@ test('the proposer sees the tickets the refresh closed, with the reason', async 
   await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: '{"tickets":[],"waits":[],"answered":[]}' }] } }));
   await proposeTickets(cfg, db, 'demo', { providers: { first: provider(peer.baseURL) } });
   expect(JSON.parse(peer.requests[0]!.messages[0]!.content as string).existing_tickets).toEqual([{ id: `T${old}`, title: 'Push repo', lifecycle: 'done', closed_reason: 'Done: pushed (2026-11-18 09:50)' }]);
+});
+
+test('cards of the latest run are marked new when it created them and updated when it changed them, until the next run', () => {
+  const { cfg } = fixture();
+  using db = openDb(cfg.db.path);
+  const repeated = addTicket(db, 'Proposed before, returned again');
+  vi.setSystemTime(new Date('2026-11-18T09:05:00Z'));
+  const added = addTicket(db, 'Added');
+  db.prepare('UPDATE ticket SET created_at=? WHERE id=?').run('2026-11-18T09:05:00.000000Z', added);
+  const changed = addTicket(db, 'Changed');
+  const plain = addTicket(db, 'Plain');
+  db.prepare("INSERT INTO setting(key,value,updated_at) VALUES ('initiative.proposed:demo',?,'x'),('initiative.reconciled:demo',?,'x')")
+    .run(JSON.stringify({ at: '2026-11-18T09:04:00.000000Z', tickets: [added, repeated], waits: [], answered: [] }), JSON.stringify({ closed: [], reworded: [changed], waits: [], answered: [], dropped: 0 }));
+  const cards = Object.values(readState(db, cfg).initiatives.demo!).flat();
+  expect(Object.fromEntries(cards.map((card) => [card.id, card.fresh]))).toEqual({ [repeated]: null, [added]: 'new', [changed]: 'updated', [plain]: null });
 });

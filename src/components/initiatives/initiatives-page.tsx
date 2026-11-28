@@ -200,8 +200,21 @@ function NowList({ summary }: { summary: NonNullable<InitiativeView['summary']> 
     <h3 className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Now</h3>
     <ul className="space-y-2.5 text-[15px] leading-snug">{summary.now.map((line, index) => <li key={index} className="flex gap-2.5">
       <ArrowRight aria-hidden="true" className="mt-1 size-4 shrink-0 text-primary" /><span><Text text={line.text} /><Sources sources={line.sources} /></span></li>)}</ul>
+    {!!summary.you?.length && <>
+      <h3 className="mt-5 mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">On you</h3>
+      <ul aria-label="On you" className="space-y-2.5 text-[15px] leading-snug">{summary.you.map((step, index) => <li key={index} className="flex gap-2.5">
+        <ArrowRight aria-hidden="true" className="mt-1 size-4 shrink-0 text-accent-foreground" />
+        <span><Text text={step.text} /><Sources sources={step.sources} />{step.why && <span className="mt-0.5 block text-xs text-muted-foreground"><Text text={step.why} /></span>}</span></li>)}</ul>
+    </>}
+    {!!summary.push?.length && <>
+      <h3 className="mt-5 mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Push</h3>
+      <ul aria-label="Push" className="space-y-2 text-[15px] leading-snug">{summary.push.map((item, index) => <li key={index} className="flex items-baseline gap-2.5">
+        <span className={cn('w-9 shrink-0 text-right text-xs font-semibold tabular-nums', item.days > OVERDUE_DAYS ? 'text-destructive' : 'text-muted-foreground')}
+          title={`Asked ${formatDate(item.asked)}`}>{item.days}d</span>
+        <span><span className="font-medium">{item.who}</span>: <Text text={item.what} /><Sources sources={item.sources} /></span></li>)}</ul>
+    </>}
     <p className="mt-4 text-xs text-muted-foreground">
-      {summary.entries} log entries read{summary.rejected ? `, ${summary.rejected} items dropped for citing no source` : ''}
+      {summary.total && summary.total > summary.entries ? `${summary.entries} of ${summary.total}` : summary.entries} log entries read{summary.rejected ? `, ${summary.rejected} items dropped for citing no source` : ''}
     </p>
   </div>;
 }

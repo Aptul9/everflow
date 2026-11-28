@@ -54,6 +54,8 @@ export interface TicketCard {
   // restorable: Ripristina puts it back (a chat's dismissal among the proposals, a refresh close to the state it had)
   dismissed_by: 'overview_chat' | 'overview_refresh' | null;
   restorable: boolean;
+  // Tickets of an initiative the latest Overview run created (new) or changed (updated); null elsewhere and on the board
+  fresh: 'new' | 'updated' | null;
   timeline_revision: string;
   messages: SourceMessage[];
   refs: Reference[];
