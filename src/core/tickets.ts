@@ -796,10 +796,17 @@ const PRIOR_FIELDS = ['lifecycle', 'report', 'report_line', 'report_at', 'approv
 
 // The Overview refresh closes a stale AI ticket with no chat: done when the note shows it done, dismissed when overtaken
 // or a duplicate. Its state is kept so Restore puts it back exactly, a wait with its start day. False when not eligible.
+// What the Overview refresh may touch: an open AI ticket with no chat, none queued to start, never restored by Antonio
+function refreshable(db: DatabaseSync, row: Ticket): boolean {
+  if (row.origin !== 'ai' || row.session_id || row.merged_into || row.lifecycle === 'done' || row.lifecycle === 'dismissed') return false;
+  if (db.prepare("SELECT 1 FROM job WHERE ticket=? AND kind IN ('start_chat','forward') AND state IN ('queued','running','parked')").get(row.id)) return false;
+  return !db.prepare("SELECT 1 FROM timeline WHERE ticket=? AND event_key LIKE 'restore:ticket:%'").get(row.id);
+}
+
 export function refreshClose(db: DatabaseSync, ticket: number, lifecycle: 'done' | 'dismissed', reason: string, at?: string): boolean {
   return transaction(db, () => {
     const row = getTicket(db, ticket);
-    if (row.origin !== 'ai' || row.session_id || row.merged_into || row.lifecycle === 'done' || row.lifecycle === 'dismissed') return false;
+    if (!refreshable(db, row)) return false;
     db.prepare('UPDATE ticket SET prior=? WHERE id=?').run(JSON.stringify(Object.fromEntries(PRIOR_FIELDS.map((field) => [field, row[field]]))), ticket);
     finishTicket(db, ticket, lifecycle, reason, at, 'overview');
     db.prepare("UPDATE ticket SET dismissed_by='overview_refresh' WHERE id=?").run(ticket);
@@ -812,7 +819,7 @@ export function refreshRetitle(db: DatabaseSync, ticket: number, title: string, 
   return transaction(db, () => {
     const now = utc(at);
     const row = getTicket(db, ticket);
-    if (row.origin !== 'ai' || row.session_id || row.merged_into || row.lifecycle === 'done' || row.lifecycle === 'dismissed' || !title.trim() || title.trim() === row.title) return false;
+    if (!refreshable(db, row) || !title.trim() || title.trim() === row.title) return false;
     db.prepare('UPDATE ticket SET title=?,last_activity_at=? WHERE id=?').run(title.trim().slice(0, 120), now, ticket);
     const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM timeline').get()!.seq);
     history(db, ticket, now, 'comment', 'overview', `Retitled by the Overview refresh, was "${row.title}"${reason ? `: ${reason}` : ''}`, `retitle:ticket:${ticket}:${seq}`);

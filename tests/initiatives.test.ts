@@ -457,3 +457,19 @@ test('cards of the latest run are marked new when it created them and updated wh
   const cards = Object.values(readState(db, cfg).initiatives.demo!).flat();
   expect(Object.fromEntries(cards.map((card) => [card.id, card.fresh]))).toEqual({ [repeated]: null, [added]: 'new', [changed]: 'updated', [plain]: null });
 });
+
+test('reconcile leaves a ticket Antonio touched while the call ran, and never lists one he started', async () => {
+  const { cfg } = fixture();
+  using db = openDb(cfg.db.path);
+  const touched = addTicket(db, 'Touched during the call');
+  const started = addTicket(db, 'Started');
+  db.prepare("UPDATE ticket SET lifecycle='active',approved_at=? WHERE id=?").run(AT, started);
+  const verdicts = [{ ticket: `T${touched}`, verdict: 'obsolete', reason: 'x', src: ['L1'] }, { ticket: `T${started}`, verdict: 'obsolete', reason: 'x', src: ['L1'] }];
+  await using peer = await scriptedPeer(() => {
+    db.prepare("UPDATE ticket SET last_activity_at='2026-11-18T09:30:00.000000Z' WHERE id=?").run(touched);
+    return { body: { content: [{ type: 'text', text: JSON.stringify({ verdicts }) }] } };
+  });
+  expect(await reconcileTickets(cfg, db, 'demo', { providers: { first: provider(peer.baseURL) } })).toEqual({ closed: [], reworded: [], waits: [], answered: [], dropped: 2 });
+  expect(JSON.parse(peer.requests[0]!.messages[0]!.content as string).tickets.map((item: { id: string }) => item.id)).toEqual([`T${touched}`]);
+  expect(db.prepare('SELECT lifecycle FROM ticket WHERE id IN (?,?) ORDER BY id').all(touched, started)).toEqual([{ lifecycle: 'proposed' }, { lifecycle: 'active' }]);
+});

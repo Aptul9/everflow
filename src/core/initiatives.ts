@@ -403,8 +403,10 @@ export async function reconcileTickets(cfg: Config, db: DatabaseSync, id: string
   const initiative = cfg.initiatives[id];
   if (!initiative) throw new Error(`Unknown initiative ${id}`);
   const result: Reconciled = { closed: [], reworded: [], waits: [], answered: [], dropped: 0 };
-  const rows = db.prepare(`SELECT id,title,summary,ask,lifecycle,report,report_line,report_at,created_at FROM ticket WHERE initiative=? AND origin='ai' AND session_id IS NULL
-    AND merged_into IS NULL AND lifecycle IN ('proposed','active') ORDER BY id`).all(id);
+  // A started ticket (active with no report yet, or a chat queued to start) is Antonio's and is not offered
+  const rows = db.prepare(`SELECT id,title,summary,ask,lifecycle,report,report_line,report_at,created_at,last_activity_at FROM ticket t WHERE initiative=? AND origin='ai'
+    AND session_id IS NULL AND merged_into IS NULL AND (lifecycle='proposed' OR lifecycle='active' AND report IN ('waiting_them','needs_you'))
+    AND NOT EXISTS(SELECT 1 FROM job j WHERE j.ticket=t.id AND j.kind IN ('start_chat','forward') AND j.state IN ('queued','running','parked')) ORDER BY id`).all(id);
   if (!rows.length) return result;
   const today = localTime((options.now ?? Date.now)(), cfg.overview.timezone).day;
   const text = vaultNote(cfg.vault.path, initiative.note).text;
@@ -451,6 +453,8 @@ interface VerdictScope { label: Map<string, string>; entries: Map<string, LogEnt
 // One verdict on a listed ticket; false when it changed nothing
 function applyVerdict(db: DatabaseSync, id: string, item: z.output<typeof verdictItem>, row: TicketRow, scope: VerdictScope, result: Reconciled): boolean {
   const ticket = Number(row.id);
+  // Anything Antonio did on the ticket while the call ran (Start, Discuss, an edit) wins over the verdict
+  if (db.prepare('SELECT last_activity_at FROM ticket WHERE id=?').get(ticket)?.last_activity_at !== row.last_activity_at) return false;
   const cited = [...new Set(item.src.map((ref) => ref.trim()))].filter((ref) => scope.label.has(ref));
   if (!cited.length) return false;
   const source = scope.label.get(cited[0]!)!;

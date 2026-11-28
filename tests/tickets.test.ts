@@ -1418,3 +1418,17 @@ test('the Overview refresh closes only AI tickets without a chat, and one merged
   db.prepare('UPDATE ticket SET merged_into=? WHERE id=?').run(target, ai);
   expect(() => api.restoreTicket(db, ai)).toThrow(api.TicketError);
 });
+
+test('the Overview refresh never closes a ticket whose chat is queued to start, nor one Antonio restored', () => {
+  const { path } = fixture();
+  using db = openDb(path);
+  const started = ticket(db, { client: 'acme', origin: 'ai', lifecycle: 'active', approved_at: AT });
+  db.prepare("INSERT INTO job(kind,key,state,attempts,failures,next_at,created_at,updated_at,ticket) VALUES ('start_chat','start:synthetic','queued',0,0,?,?,?,?)").run(AT, AT, AT, started);
+  expect(api.refreshClose(db, started, 'dismissed', 'Obsolete: x')).toBe(false);
+  expect(api.refreshRetitle(db, started, 'New title', 'x')).toBe(false);
+  const restored = ticket(db, { client: 'acme', origin: 'ai' });
+  expect(api.refreshClose(db, restored, 'done', 'Done: x')).toBe(true);
+  api.restoreTicket(db, restored);
+  expect(api.refreshClose(db, restored, 'done', 'Done: again')).toBe(false);
+  expect(db.prepare('SELECT lifecycle FROM ticket WHERE id IN (?,?) ORDER BY id').all(started, restored)).toEqual([{ lifecycle: 'active' }, { lifecycle: 'proposed' }]);
+});
