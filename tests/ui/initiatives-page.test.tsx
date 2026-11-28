@@ -29,7 +29,8 @@ function acme(): InitiativeView {
 
 function state(): InitiativesState {
   return { initiatives: [acme(), { id: 'example-platform', title: 'Platform project', client: 'example', note: '01_Projects/example/example-platform.md', at: null, summary: null,
-    error: 'Provider first HTTP 503', error_at: '2026-11-18T07:01:00.000000Z', waits: [] }], today: '2026-11-18', views: {}, requested: false, refreshing: false, providers: true };
+    error: 'Provider first HTTP 503', error_at: '2026-11-18T07:01:00.000000Z', waits: [] }], today: '2026-11-18', views: {},
+    clients: { acme: { requested: false, refreshing: false, at: '2026-11-18T07:00:00.000000Z' }, example: { requested: false, refreshing: false, at: null } }, providers: true };
 }
 
 // The board state: the board's own tickets plus acme's tickets, which show only on the Overview
@@ -88,8 +89,10 @@ test('a failed initiative says so, the open is counted once a day, and Refresh a
   const detail = screen.getByRole('region', { name: 'example Platform project' });
   expect(within(detail).getAllByRole('alert')[0]!.textContent).toContain('HTTP 503');
   await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/initiatives/seen', expect.objectContaining({ method: 'POST' })));
-  await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/initiatives/refresh', expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'x-everflow-token': ACTION }) })));
+  expect(screen.getByText('Not refreshed yet')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh Example' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/initiatives/refresh', expect.objectContaining({ method: 'POST', body: '{"client":"example"}',
+    headers: expect.objectContaining({ 'x-everflow-token': ACTION }) })));
   cleanup();
   render(<InitiativesPage {...props()} />);
   expect(fetcher.mock.calls.filter(([url]) => url === '/api/initiatives/seen')).toHaveLength(1);
@@ -170,4 +173,33 @@ test('the page opens on the initiative last opened, which each choice keeps in t
     document.cookie = 'everflow_overview=; Path=/overview; Max-Age=0';
     window.history.replaceState(null, '', '/');
   }
+});
+
+test('the detail lists what Antonio owes and whom to push with the working days waited, and says when log entries were cut', () => {
+  const view = acme();
+  view.summary = { ...view.summary!, entries: 300, total: 320,
+    you: [{ text: 'Ask Spiros for the load', why: 'Anthony is out', sources: [source('L2', '2026-11-17', '2026-11-17 10:00 - Anthony out')] }],
+    push: [{ who: 'Rashid', what: 'SAP export', asked: '2026-11-11', days: 5, sources: [source('L3', '2026-11-11', '2026-11-11 09:00 - Asked Rashid')] }] };
+  render(<InitiativesPage {...props()} initialState={{ ...state(), initiatives: [view, state().initiatives[1]!] }} />);
+  const detail = screen.getByRole('region', { name: 'acme Access' });
+  expect(within(detail).getByRole('list', { name: 'On you' }).textContent).toContain('Ask Spiros for the load');
+  expect(within(detail).getByRole('list', { name: 'On you' }).textContent).toContain('Anthony is out');
+  const push = within(detail).getByRole('list', { name: 'Push' });
+  expect(push.textContent).toContain('Rashid: SAP export');
+  expect(push.textContent).toContain('5d');
+  expect(detail.textContent).toContain('300 of 320 log entries read');
+});
+
+test('cards say which tickets the last refresh added and which it closed, and a refresh close can be restored', async () => {
+  const custom = board();
+  custom.initiatives['acme-access']!.needs_you[1] = card(108, { title: 'Remind Bob of the review', client: 'acme', origin: 'ai', fresh: 'new' });
+  custom.initiatives['acme-access']!.done_today[0] = card(105, { title: 'Push repo', client: 'acme', lifecycle: 'done', stage: 'Done', closed_at: '2026-11-17T09:00:00Z',
+    dismissed_by: 'overview_refresh', restorable: true, report_line: 'Done: pushed (24/11 12:15)' });
+  render(<InitiativesPage {...props()} initialBoard={custom} />);
+  const detail = screen.getByRole('region', { name: 'acme Access' });
+  const article = (id: number) => detail.querySelector(`article[data-ticket-id="${id}"]`) as HTMLElement;
+  expect(within(article(108)).getByText('new')).toBeTruthy();
+  expect(within(article(105)).getByText('refresh').closest('[title]')?.getAttribute('title')).toBe('Closed by the Overview refresh: Done: pushed (24/11 12:15)');
+  await userEvent.click(within(article(105)).getByRole('button', { name: 'Ripristina ticket #105' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/ticket/105/restore', expect.objectContaining({ method: 'POST' })));
 });

@@ -92,6 +92,12 @@ const configSchema = z.looseObject({
     note: z.string().min(1).max(1_024).refine(isNotePath, 'note must be a relative Markdown path in the vault'),
     // Further notes the guide reads besides the main note and the notes it links
     related: z.array(z.string().min(1).max(1_024).refine(isNotePath, 'related must be relative Markdown paths in the vault')).max(10).optional(),
+    // The newest notes matching a glob (* in the file name only), read by the Overview refresh after related, so new meeting notes come in by themselves
+    recent: z.strictObject({
+      glob: z.string().min(1).max(1_024).refine((value) => !value.slice(0, value.lastIndexOf('/') + 1).includes('*') && isNotePath(value.replaceAll('*', 'x')),
+        'recent glob must be a relative Markdown pattern in the vault, * in the file name only'),
+      count: z.number().int().min(1).max(10),
+    }).optional(),
   })).default({}),
   overview: z.looseObject({
     // provider/model or a model id on the triage routes; empty takes the triage model

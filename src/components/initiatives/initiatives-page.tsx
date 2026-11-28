@@ -200,8 +200,21 @@ function NowList({ summary }: { summary: NonNullable<InitiativeView['summary']> 
     <h3 className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Now</h3>
     <ul className="space-y-2.5 text-[15px] leading-snug">{summary.now.map((line, index) => <li key={index} className="flex gap-2.5">
       <ArrowRight aria-hidden="true" className="mt-1 size-4 shrink-0 text-primary" /><span><Text text={line.text} /><Sources sources={line.sources} /></span></li>)}</ul>
+    {!!summary.you?.length && <>
+      <h3 className="mt-5 mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">On you</h3>
+      <ul aria-label="On you" className="space-y-2.5 text-[15px] leading-snug">{summary.you.map((step, index) => <li key={index} className="flex gap-2.5">
+        <ArrowRight aria-hidden="true" className="mt-1 size-4 shrink-0 text-accent-foreground" />
+        <span><Text text={step.text} /><Sources sources={step.sources} />{step.why && <span className="mt-0.5 block text-xs text-muted-foreground"><Text text={step.why} /></span>}</span></li>)}</ul>
+    </>}
+    {!!summary.push?.length && <>
+      <h3 className="mt-5 mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Push</h3>
+      <ul aria-label="Push" className="space-y-2 text-[15px] leading-snug">{summary.push.map((item, index) => <li key={index} className="flex items-baseline gap-2.5">
+        <span className={cn('w-9 shrink-0 text-right text-xs font-semibold tabular-nums', item.days > OVERDUE_DAYS ? 'text-destructive' : 'text-muted-foreground')}
+          title={`Asked ${formatDate(item.asked)}`}>{item.days}d</span>
+        <span><span className="font-medium">{item.who}</span>: <Text text={item.what} /><Sources sources={item.sources} /></span></li>)}</ul>
+    </>}
     <p className="mt-4 text-xs text-muted-foreground">
-      {summary.entries} log entries read{summary.rejected ? `, ${summary.rejected} items dropped for citing no source` : ''}
+      {summary.total && summary.total > summary.entries ? `${summary.entries} of ${summary.total}` : summary.entries} log entries read{summary.rejected ? `, ${summary.rejected} items dropped for citing no source` : ''}
     </p>
   </div>;
 }
@@ -245,9 +258,9 @@ export function InitiativesPage(props: { initialState: InitiativesState; initial
     }));
     setGuides(Object.fromEntries(found.filter((entry) => !!entry)));
   }, [idsKey]);
-  const post = useCallback(async (action: 'refresh' | 'seen') => {
+  const post = useCallback(async (action: 'refresh' | 'seen', client?: string) => {
     const response = await fetch(`/api/initiatives/${action}`, { method: 'POST', credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', 'x-everflow-token': props.token }, body: '{}' });
+      headers: { 'content-type': 'application/json', 'x-everflow-token': props.token }, body: JSON.stringify(client ? { client } : {}) });
     if (signedOut(response)) return;
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
@@ -265,9 +278,13 @@ export function InitiativesPage(props: { initialState: InitiativesState; initial
     window.sessionStorage.setItem(key, state.today);
     void post('seen').catch(() => {});
   }, [post, state.today]);
-  const busy = state.refreshing || state.requested;
   const view = state.initiatives.find((item) => item.id === selected) ?? state.initiatives[0];
-  const updated = state.initiatives.map((item) => item.at).filter((at): at is string => !!at).sort().at(-1);
+  // Refresh acts on the client of the initiative open below, and shows that client's state
+  const client = view?.client;
+  const clientState = client ? state.clients[client] : undefined;
+  const busy = !!clientState && (clientState.refreshing || clientState.requested);
+  const updated = clientState?.at;
+  const clientName = client ? client.charAt(0).toUpperCase() + client.slice(1) : '';
   return <div className="min-h-dvh">
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
@@ -283,9 +300,9 @@ export function InitiativesPage(props: { initialState: InitiativesState; initial
           <a href="/overview" aria-current="page" className="rounded-md bg-card px-3 py-1 font-medium shadow-xs">Overview</a>
         </nav>
         <p className="text-xs text-muted-foreground sm:ml-auto">{busy ? 'Refreshing…' : updated ? `Updated ${formatTime(updated)}` : 'Not refreshed yet'}</p>
-        <Button type="button" variant="outline" size="sm" disabled={busy || !state.initiatives.length || !state.providers}
-          onClick={() => { void post('refresh').then(load, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))); }}>
-          <RefreshCw aria-hidden="true" className={cn(busy && 'animate-spin')} />Refresh</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy || !client || !state.providers}
+          onClick={() => { void post('refresh', client).then(load, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))); }}>
+          <RefreshCw aria-hidden="true" className={cn(busy && 'animate-spin')} />{`Refresh ${clientName}`.trim()}</Button>
         {props.signOut && <Button variant="ghost" size="sm" className="text-muted-foreground"
           onClick={() => { void fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }).then((r) => r.headers.get('x-everflow-logout') ?? '/login', () => '/login').then((to) => window.location.assign(to)); }}>
           <LogOut aria-hidden="true" />Sign out</Button>}

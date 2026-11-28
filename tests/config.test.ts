@@ -26,6 +26,15 @@ test('defaults to disabled tickets/chats and every approved policy value', () =>
   });
 });
 
+test('an initiative takes recent notes by a vault glob and count, never a path out of the vault', () => {
+  const base = '[initiatives.demo]\ntitle = "Demo"\nclient = "acme"\nnote = "01_Projects/demo.md"\n';
+  expect(loadConfig(configFile(`${base}recent = { glob = "02_Areas/acme/meetings-*.md", count = 3 }\n`).config).initiatives.demo!.recent)
+    .toEqual({ glob: '02_Areas/acme/meetings-*.md', count: 3 });
+  expect(() => loadConfig(configFile(`${base}recent = { glob = "../meetings-*.md", count = 3 }\n`).config)).toThrow();
+  expect(() => loadConfig(configFile(`${base}recent = { glob = "02_Areas/*/m.md", count = 3 }\n`).config)).toThrow();
+  expect(() => loadConfig(configFile(`${base}recent = { glob = "02_Areas/m-*.md", count = 11 }\n`).config)).toThrow();
+});
+
 test.each(['true', 'false', '"true"', '"false"', '1', '0', '[]', '{}'])('only literal true enables rollout flags (%s)', (value) => {
   const { config } = configFile(`[tickets]\nenabled = ${value}\n[chats]\nenabled = ${value}\n`);
   const cfg = loadConfig(config);

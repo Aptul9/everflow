@@ -50,9 +50,12 @@ export interface TicketCard {
   reason: string | null;
   // Why the AI proposed it, with the note sections (S) and log entries (L) it cites; null on other and older tickets
   why: { text: string; sources: { id: string; kind: 'log' | 'section'; date?: string; text: string }[] } | null;
-  // 'overview_chat' when the client's Overview chat dismissed it; restorable: Ripristina puts it back among the proposals
-  dismissed_by: 'overview_chat' | null;
+  // 'overview_chat' when the client's Overview chat dismissed it, 'overview_refresh' when the Overview refresh closed it;
+  // restorable: Ripristina puts it back (a chat's dismissal among the proposals, a refresh close to the state it had)
+  dismissed_by: 'overview_chat' | 'overview_refresh' | null;
   restorable: boolean;
+  // Tickets of an initiative the latest Overview run created (new) or changed (updated); null elsewhere and on the board
+  fresh: 'new' | 'updated' | null;
   timeline_revision: string;
   messages: SourceMessage[];
   refs: Reference[];
@@ -174,18 +177,25 @@ export interface InitiativeLine { text: string; sources: InitiativeSource[] }
 // owes them: that person owes Antonio or the work; owes you: Antonio owes them. since: the day it began, days: working days since
 export interface InitiativeWait extends InitiativeLine { who: string; owes: 'you' | 'them'; since: string; days: number }
 export type InitiativeStateName = 'moving' | 'waiting_them' | 'needs_you' | 'stuck' | 'quiet';
+// you: a step Antonio owes now and why now. push: who owes him an answer he asked for, since the day of the ask (asked),
+// working days since (days)
+export interface InitiativeStep extends InitiativeLine { why: string }
+export interface InitiativePush { who: string; what: string; asked: string; days: number; sources: InitiativeSource[] }
+// you, push and total are absent from summaries stored before they existed
 export interface InitiativeSummary {
-  state: InitiativeStateName; headline: string; now: InitiativeLine[];
-  // rejected: lines dropped for citing no offered source; entries: log entries offered
-  rejected: number; entries: number; model: string;
+  state: InitiativeStateName; headline: string; now: InitiativeLine[]; you?: InitiativeStep[]; push?: InitiativePush[];
+  // rejected: lines dropped for citing no offered source; entries: log entries offered; total: log entries of the window before the cap
+  rejected: number; entries: number; total?: number; model: string;
 }
 // waits: one per ticket of the initiative waiting on someone, who from its STATUS line "<who>: <text>"
 export interface InitiativeView {
   id: string; title: string; client: string; note: string; at: string | null; summary: InitiativeSummary | null; error: string | null; error_at: string | null;
   waits: InitiativeWait[];
 }
+// clients: per client of the initiatives, whether a Refresh is asked or running and when its summaries were last written
+export interface InitiativeClientState { requested: boolean; refreshing: boolean; at: string | null }
 export interface InitiativesState {
-  initiatives: InitiativeView[]; today: string; views: Record<string, number>; requested: boolean; refreshing: boolean; providers: boolean;
+  initiatives: InitiativeView[]; today: string; views: Record<string, number>; clients: Record<string, InitiativeClientState>; providers: boolean;
 }
 // The client's chat of the day on the Overview and the guide: opened (created at the first open of the day), and its state
 export interface ClientChatOpen { client: string; day: string; session_id: string; directory: string }

@@ -46,7 +46,7 @@ export function ticketDetail(db: DatabaseSync, id: number): TicketDetail {
     origin: row.origin === 'ai' ? 'ai' : null, created_at: row.created_at, last_activity_at: row.last_activity_at, closed_at: row.closed_at, report: row.report,
     report_line: row.report_line, session_id: row.session_id, chat_running: !!row.chat_running_at,
     asking: row.lifecycle === 'active' && row.asking ? String((JSON.parse(row.asking) as { text?: unknown }).text ?? '') : null, chat_waiting_since: typeof waiting === 'string' ? waiting : null, session_title: row.session_title, reason: timeline.find((event) => event.kind === 'triage')?.body ?? null,
-    why: parseWhy(row.why), dismissed_by: row.dismissed_by === 'overview_chat' ? 'overview_chat' : null, restorable: restorable(row),
+    why: parseWhy(row.why), dismissed_by: row.dismissed_by === 'overview_chat' || row.dismissed_by === 'overview_refresh' ? row.dismissed_by : null, restorable: restorable(row), fresh: null,
     timeline_revision: representation(timeline).etag, messages, refs };
   return { ticket, messages, refs, timeline };
 }
@@ -116,9 +116,19 @@ export function readState(db: DatabaseSync, cfg: Config, at = new Date()): Overv
     Failed: 'failed', Done: 'done_today', Skipped: 'skipped' };
   const place = (target: OverviewState['groups'], list: readonly TicketCard[]) => { for (const ticket of list) target[group[boardColumn(ticket.stage as Stage, ticket.lifecycle)]].push(ticket); };
   place(groups, tickets);
+  // The latest Overview run of each initiative: tickets it created show as new, those it changed as updated, until the next run
+  const latest = (key: string): Record<string, unknown> => {
+    try { return JSON.parse(String(db.prepare('SELECT value FROM setting WHERE key=?').get(key)?.value ?? '{}')) as Record<string, unknown>; } catch { return {}; }
+  };
+  const ids = (value: unknown) => new Set(Array.isArray(value) ? value.filter((item): item is number => typeof item === 'number') : []);
   const initiatives: OverviewState['initiatives'] = Object.fromEntries(Object.keys(cfg.initiatives).map((id) => {
     const target: OverviewState['groups'] = { needs_you: [], working: [], waiting_them: [], failed: [], done_today: [], skipped: [] };
-    place(target, cards(rows.filter((row) => row.initiative === id && shown(row, weekAgo))));
+    const proposed = latest(`initiative.proposed:${id}`), reconciled = latest(`initiative.reconciled:${id}`);
+    const since = typeof proposed.at === 'string' ? utc(proposed.at) : null;
+    const made = new Set([...ids(proposed.tickets), ...ids(proposed.waits)]);
+    const changed = new Set([...ids(proposed.waits), ...ids(proposed.answered), ...ids(reconciled.reworded), ...ids(reconciled.waits), ...ids(reconciled.answered)]);
+    place(target, cards(rows.filter((row) => row.initiative === id && shown(row, weekAgo))).map((card): TicketCard => ({ ...card,
+      fresh: made.has(card.id) && !!since && utc(card.created_at) >= since ? 'new' : changed.has(card.id) ? 'updated' : null })));
     return [id, target];
   }));
   const skipped = db.prepare(`SELECT b.id,c.title,c.source,c.account,b.outcome,b.created_at,

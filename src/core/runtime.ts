@@ -415,8 +415,10 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
   let summaryRun: Promise<void> | undefined, guideRun: Promise<void> | undefined;
   const summaries = new AbortController();
   const refreshOverview = () => {
-    if (summaryRun || guideRun || stopped || !refreshDue(db, cfg)) return;
-    summaryRun = refreshInitiatives(cfg, db, { signal: summaries.signal })
+    if (summaryRun || guideRun || stopped) return;
+    const clients = refreshDue(db, cfg);
+    if (!clients.length) return;
+    summaryRun = refreshInitiatives(cfg, db, { signal: summaries.signal, clients })
       .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'initiatives.refresh-failed', ...failureFields(error, 'initiatives.refresh') }); })
       .finally(() => { summaryRun = undefined; });
   };

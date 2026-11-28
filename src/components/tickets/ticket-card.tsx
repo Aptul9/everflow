@@ -333,6 +333,10 @@ export function TicketCard(props: {
         {ticket.maybe_ticket !== null && <span className="rounded border border-dashed px-1 text-muted-foreground">Maybe #{ticket.maybe_ticket}</span>}
         {ticket.lifecycle === 'dismissed' && ticket.dismissed_by === 'overview_chat' && <Badge variant="outline" title="Dismissed by the client's Overview chat after your yes"
           className="gap-1 px-1.5 text-[11px]"><Sparkles className="size-3" />dalla chat</Badge>}
+        {ticket.dismissed_by === 'overview_refresh' && (ticket.lifecycle === 'done' || ticket.lifecycle === 'dismissed') && <Badge variant="outline"
+          title={`Closed by the Overview refresh: ${ticket.report_line ?? ''}`} className="gap-1 px-1.5 text-[11px]"><Sparkles className="size-3" />refresh</Badge>}
+        {ticket.fresh && <Badge variant="outline" title={ticket.fresh === 'new' ? 'Added by the latest Overview refresh' : 'Changed by the latest Overview refresh'}
+          className="border-primary/40 px-1.5 text-[11px] text-primary">{ticket.fresh}</Badge>}
         <span className="ml-auto font-mono text-muted-foreground">#{ticket.id}</span>
       </div>
       {/* The card is a glance: the AI sum-up, the chat's open question, or its latest status while it runs; the rest is in Expand */}
@@ -362,9 +366,10 @@ export function TicketCard(props: {
         size="sm" icon={<X aria-hidden="true" />} className="h-9 min-w-0 sm:h-8" disabled={props.expired || props.pending.has(keys.dismiss)}
         onConfirm={(reason, mute) => post(keys.dismiss, `/api/ticket/${ticket.id}/dismiss`, mute === undefined ? { reason } : { reason, mute_minutes: mute })} />
     </div>}
-    {/* A proposal the Overview chat dismissed, never started: back to its column */}
+    {/* A proposal the Overview chat dismissed, never started: back to its column; a ticket the Overview refresh closed: back as it was */}
     {props.enabled && ticket.restorable && <div className="border-t px-3 py-2">
-      <Button type="button" variant="outline" size="sm" className="h-9 w-full sm:h-8" aria-label={`Ripristina ticket #${ticket.id}`} title="Back among the proposals"
+      <Button type="button" variant="outline" size="sm" className="h-9 w-full sm:h-8" aria-label={`Ripristina ticket #${ticket.id}`}
+        title={ticket.dismissed_by === 'overview_refresh' ? 'Back to the state it had before the refresh closed it' : 'Back among the proposals'}
         disabled={props.expired || props.pending.has(keys.restore)} onClick={() => { void post(keys.restore, `/api/ticket/${ticket.id}/restore`).catch(() => {}); }}>
         <RotateCcw aria-hidden="true" />Ripristina</Button>
     </div>}
