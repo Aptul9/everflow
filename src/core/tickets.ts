@@ -807,6 +807,19 @@ export function refreshClose(db: DatabaseSync, ticket: number, lifecycle: 'done'
   });
 }
 
+// The Overview refresh corrects the title of an open AI ticket with no chat when it no longer says what is open
+export function refreshRetitle(db: DatabaseSync, ticket: number, title: string, reason: string, at?: string): boolean {
+  return transaction(db, () => {
+    const now = utc(at);
+    const row = getTicket(db, ticket);
+    if (row.origin !== 'ai' || row.session_id || row.merged_into || row.lifecycle === 'done' || row.lifecycle === 'dismissed' || !title.trim() || title.trim() === row.title) return false;
+    db.prepare('UPDATE ticket SET title=?,last_activity_at=? WHERE id=?').run(title.trim().slice(0, 120), now, ticket);
+    const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM timeline').get()!.seq);
+    history(db, ticket, now, 'comment', 'overview', `Retitled by the Overview refresh, was "${row.title}"${reason ? `: ${reason}` : ''}`, `retitle:ticket:${ticket}:${seq}`);
+    return true;
+  });
+}
+
 // A proposal the Overview chat dismissed, never approved and with no chat, goes back among the proposals; a ticket the
 // Overview refresh closed, still with no chat and not merged, goes back to the state it had
 export function restorable(row: Pick<Ticket, 'lifecycle' | 'approved_at' | 'session_id' | 'dismissed_by' | 'merged_into' | 'prior'>): boolean {

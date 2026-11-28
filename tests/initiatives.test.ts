@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { openDb } from '../src/core/db.ts';
-import { localTime, markSeen, noteContext, noteSectionList, parseSummary, proposeTickets, readInitiatives, refreshDue, refreshInitiatives, relatedNotes, requestRefresh, workingDays } from '../src/core/initiatives.ts';
+import { localTime, markSeen, noteContext, noteSectionList, parseSummary, proposeTickets, readInitiatives, reconcileTickets, refreshDue, refreshInitiatives, relatedNotes, requestRefresh, workingDays } from '../src/core/initiatives.ts';
+import { createTicket } from '../src/core/tickets.ts';
 import type { InitiativeSource } from '../src/lib/web-types.ts';
 import { kbFixture, provider, scriptedPeer } from './kb-support.ts';
 
@@ -326,4 +327,63 @@ test('work whose only missing step is an asked answer waits on it with its own t
   expect(readInitiatives(db, cfg).initiatives[0]!.waits.map((wait) => [wait.who, wait.days])).toEqual([['Mohamed', 5], ['Mohamed', 5]]);
   expect(await proposeTickets(cfg, db, 'demo', options)).toEqual({ tickets: [], waits: [], answered: [] });
   expect(db.prepare('SELECT COUNT(*) AS n FROM ticket').get()!.n).toBe(3);
+});
+
+const addTicket = (db: ReturnType<typeof openDb>, title: string, fields: { initiative?: string; origin?: string | null; session_id?: string } = {}) =>
+  Number(db.prepare('INSERT INTO ticket(title,client,initiative,origin,session_id,created_at) VALUES (?,?,?,?,?,?)')
+    .run(title, 'acme', fields.initiative ?? 'demo', fields.origin === undefined ? 'ai' : fields.origin, fields.session_id ?? null, AT).lastInsertRowid);
+
+test('reconcile closes done, obsolete and duplicate AI tickets citing an offered source, retitles, and touches nothing else', async () => {
+  const { cfg } = fixture();
+  cfg.initiatives.other = { title: 'Other', client: 'acme', note: '01_Projects/demo.md' };
+  using db = openDb(cfg.db.path);
+  const push = addTicket(db, 'Push repo');
+  const wait = createTicket(db, cfg, { client: 'acme', initiative: 'demo', origin: 'ai', title: 'Waiting on Geoff: Vault', waiting: { who: 'Geoff', what: 'Vault', since: '2026-11-17' } });
+  const chat = addTicket(db, 'Has a chat', { session_id: 'ses_synthetic' });
+  const hand = addTicket(db, 'By hand', { origin: null });
+  const elsewhere = addTicket(db, 'Other initiative', { initiative: 'other' });
+  const twin = addTicket(db, 'Same as kept');
+  const kept = addTicket(db, 'Keep me');
+  const verdicts = [{ ticket: `T${push}`, verdict: 'done', reason: 'pushed', src: ['L1'] }, { ticket: `T${wait}`, verdict: 'obsolete', reason: 'plan changed', src: ['S2'] },
+    { ticket: `T${chat}`, verdict: 'done', reason: 'x', src: ['L1'] }, { ticket: `T${hand}`, verdict: 'done', reason: 'x', src: ['L1'] },
+    { ticket: `T${elsewhere}`, verdict: 'done', reason: 'x', src: ['L1'] }, { ticket: `T${twin}`, verdict: 'duplicate', keep: `T${kept}`, reason: 'same work', src: ['L2'] },
+    { ticket: `T${push}`, verdict: 'obsolete', reason: 'again', src: ['L1'] }, { ticket: `T${kept}`, verdict: 'reword', title: 'Kept, reworded', reason: 'scope changed', src: ['L2'] }];
+  await using peer = await scriptedPeer((_body, index) => ({ body: { content: [{ type: 'text', text: index === 0 ? 'not json' : JSON.stringify({ verdicts }) }] } }));
+  expect(await reconcileTickets(cfg, db, 'demo', { providers: { first: provider(peer.baseURL) } })).toEqual({ closed: [push, wait, twin], reworded: [kept], waits: [], answered: [], dropped: 4 });
+  expect(peer.requests).toHaveLength(2);
+  expect(peer.requests[0]!.system).toContain('open tickets of one initiative');
+  const data = JSON.parse(peer.requests[0]!.messages[0]!.content as string);
+  expect(data.tickets.map((ticket: { id: string }) => ticket.id)).toEqual([`T${push}`, `T${wait}`, `T${twin}`, `T${kept}`]);
+  expect(data.note.map((section: { id: string; title: string }) => section.title)).toEqual(['status', 'goal', 'blockers']);
+  const row = (id: number) => db.prepare('SELECT title,lifecycle,report_line,dismissed_by FROM ticket WHERE id=?').get(id);
+  expect(row(push)).toEqual({ title: 'Push repo', lifecycle: 'done', report_line: 'Done: pushed (2026-11-18 09:50)', dismissed_by: 'overview_refresh' });
+  expect(row(wait)).toMatchObject({ lifecycle: 'dismissed', report_line: 'Obsolete: plan changed (goal)' });
+  expect(row(twin)).toMatchObject({ lifecycle: 'dismissed', report_line: `Duplicate of #${kept}: same work` });
+  expect(row(kept)).toMatchObject({ title: 'Kept, reworded', lifecycle: 'proposed' });
+  for (const id of [chat, hand, elsewhere]) expect(row(id)).toMatchObject({ lifecycle: 'proposed', dismissed_by: null });
+});
+
+test('reconcile: a wait needs who, what and the one log entry where it was asked; an answer must come on or after the question', async () => {
+  const { cfg } = fixture();
+  using db = openDb(cfg.db.path);
+  const ask = addTicket(db, 'Ask Geoff: Vault questions');
+  const early = createTicket(db, cfg, { client: 'acme', initiative: 'demo', origin: 'ai', title: 'Waiting on Mohamed: GEN', waiting: { who: 'Mohamed', what: 'GEN', since: '2026-11-17' } });
+  const late = createTicket(db, cfg, { client: 'acme', initiative: 'demo', origin: 'ai', title: 'Waiting on Liubomir: point', waiting: { who: 'Liubomir', what: 'point', since: '2026-11-11' } });
+  const nobody = addTicket(db, 'Ask someone');
+  const verdicts = [{ ticket: `T${ask}`, verdict: 'wait', who: 'Geoff', what: 'Vault questions 1-3', reason: 'asked 17/11', src: ['L2'] },
+    { ticket: `T${early}`, verdict: 'answered', reason: 'answer', src: ['L3'] }, { ticket: `T${late}`, verdict: 'answered', reason: 'answer', src: ['L1'] },
+    { ticket: `T${nobody}`, verdict: 'wait', what: 'x', reason: 'asked', src: ['L2'] }];
+  await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: JSON.stringify({ verdicts }) }] } }));
+  expect(await reconcileTickets(cfg, db, 'demo', { providers: { first: provider(peer.baseURL) } })).toEqual({ closed: [], reworded: [], waits: [ask], answered: [late], dropped: 2 });
+  expect(db.prepare('SELECT report,report_line,report_at FROM ticket WHERE id=?').get(ask)).toEqual({ report: 'waiting_them', report_line: 'Geoff: Vault questions 1-3', report_at: '2026-11-17T12:00:00.000000Z' });
+  expect(db.prepare('SELECT report FROM ticket WHERE id=?').get(early)).toEqual({ report: 'waiting_them' });
+  expect(db.prepare('SELECT report,report_line FROM ticket WHERE id=?').get(late)).toEqual({ report: 'needs_you', report_line: 'Answered 18/11: SENT Liubomir: thanks, point taken.' });
+});
+
+test('reconcile with no open AI ticket makes no provider call', async () => {
+  const { cfg } = fixture();
+  using db = openDb(cfg.db.path);
+  await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: '{"verdicts":[]}' }] } }));
+  expect(await reconcileTickets(cfg, db, 'demo', { providers: { first: provider(peer.baseURL) } })).toEqual({ closed: [], reworded: [], waits: [], answered: [], dropped: 0 });
+  expect(peer.requests).toHaveLength(0);
 });
