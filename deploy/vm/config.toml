@@ -29,7 +29,7 @@ model = "meridian-auto/claude-opus-5-5"
 providers = ["meridian-notarify", "meridian-roar", "meridian-everbright"]
 model = "claude-haiku-5-5"
 
-# Overview page summaries and ticket proposals: same routes as triage, a stronger model, two calls per initiative a weekday
+# Overview page reconcile, summaries and ticket proposals: same routes as triage, a stronger model, three calls per initiative on each Refresh
 [overview]
 model = "claude-opus-5-5"
 
@@ -91,7 +91,7 @@ domains = ["nposervices.com", "iveco.com"]
 keywords = ["npo", "iveco"]
 directory = "/home/aptul4ever/everflow-chats/npo"
 
-# Overview page: initiatives summed up from their vault note, weekdays from 08:00 Europe/Rome and on Refresh.
+# Overview page: initiatives summed up from their vault note only when Refresh is pressed, one client at a time.
 # Only listed initiatives run; client also picks the Everflow tickets offered next to the note.
 [initiatives.tesco-ocp-iam]
 title = "OCP IAM"

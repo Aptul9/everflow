@@ -147,7 +147,7 @@ test('tickets naming the initiative note are offered first, ahead of the client\
   expect(tickets[0]).toMatchObject({ id: 'T1', title: 'Plan item' });
 });
 
-test('a failed refresh keeps the last summary, shows the error and tries again after half an hour', async () => {
+test('a failed refresh keeps the last summary and shows the error; nothing retries on its own', async () => {
   const { cfg } = fixture();
   using db = openDb(cfg.db.path);
   const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
@@ -156,36 +156,31 @@ test('a failed refresh keeps the last summary, shows the error and tries again a
   const providers = { first: provider(peer.baseURL) };
   await refreshInitiatives(cfg, db, { providers });
   fail = true;
-  vi.setSystemTime(new Date('2026-11-19T09:00:00Z'));
-  expect(refreshDue(db, cfg)).toEqual(['acme']);
   await refreshInitiatives(cfg, db, { providers });
   const view = readInitiatives(db, cfg).initiatives[0]!;
   expect(view.summary?.headline).toBe('h');
   expect(view.error).toMatch(/HTTP 503/);
-  expect(refreshDue(db, cfg)).toEqual([]);
   vi.setSystemTime(new Date('2026-11-19T09:31:00Z'));
-  expect(refreshDue(db, cfg)).toEqual(['acme']);
+  expect(refreshDue(db, cfg)).toEqual([]);
 });
 
-test('the daily run waits for the hour on weekdays and never runs without initiatives', () => {
+test('nothing runs on its own: a weekday morning is not due, only a Refresh request is, and never without initiatives', () => {
   const { cfg } = fixture();
   using db = openDb(cfg.db.path);
-  expect(refreshDue(db, cfg, Date.parse('2026-11-18T06:30:00Z'))).toEqual([]);
-  expect(refreshDue(db, cfg, Date.parse('2026-11-18T07:00:00Z'))).toEqual(['acme']);
-  expect(refreshDue(db, cfg, Date.parse('2026-11-21T09:00:00Z'))).toEqual([]);
-  cfg.initiatives = {};
+  vi.setSystemTime(new Date('2026-11-18T07:00:00Z'));
+  expect(refreshDue(db, cfg)).toEqual([]);
   requestRefresh(db, 'acme');
+  expect(refreshDue(db, cfg)).toEqual(['acme']);
+  cfg.initiatives = {};
   expect(refreshDue(db, cfg)).toEqual([]);
 });
 
-test('a refresh request for one client runs only that client\'s initiatives and does not mark the day', async () => {
+test('a refresh request for one client runs only that client\'s initiatives and marks no schedule', async () => {
   const { cfg } = fixture();
   cfg.initiatives.other = { title: 'Other', client: 'beta', note: '01_Projects/demo.md' };
   using db = openDb(cfg.db.path);
   const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
   await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: JSON.stringify(good) }] } }));
-  // before the daily hour, so only the request is due
-  vi.setSystemTime(new Date('2026-11-18T06:00:00Z'));
   requestRefresh(db, 'acme');
   expect(refreshDue(db, cfg)).toEqual(['acme']);
   expect(readInitiatives(db, cfg).clients).toMatchObject({ acme: { requested: true }, beta: { requested: false } });
@@ -196,15 +191,15 @@ test('a refresh request for one client runs only that client\'s initiatives and 
   expect(refreshDue(db, cfg)).toEqual([]);
 });
 
-test('the daily slot is due for every client and a run of all of them marks the day', async () => {
+test('a Refresh request left by an older build counts for every client, once', async () => {
   const { cfg } = fixture();
   cfg.initiatives.other = { title: 'Other', client: 'beta', note: '01_Projects/demo.md' };
   using db = openDb(cfg.db.path);
   const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
   await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: JSON.stringify(good) }] } }));
-  expect(refreshDue(db, cfg)).toEqual(['acme', 'beta']);
-  // a request left by an older build counts for every client
+  expect(refreshDue(db, cfg)).toEqual([]);
   db.prepare("INSERT INTO setting(key,value,updated_at) VALUES ('initiatives.requested','x','x')").run();
+  expect(refreshDue(db, cfg)).toEqual(['acme', 'beta']);
   await refreshInitiatives(cfg, db, { clients: refreshDue(db, cfg), providers: { first: provider(peer.baseURL) } });
   expect(db.prepare("SELECT key FROM setting WHERE key LIKE 'initiative:%' ORDER BY key").all()).toEqual([{ key: 'initiative:demo' }, { key: 'initiative:other' }]);
   expect(db.prepare("SELECT 1 FROM setting WHERE key='initiatives.requested'").get()).toBeUndefined();
