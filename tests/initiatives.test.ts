@@ -66,8 +66,8 @@ test('the log is read up to 300 entries of the window and the total before the c
 });
 
 test('a long status keeps its newest end, other long sections their start', () => {
-  const sections = noteSectionList(`## Status\n${'s'.repeat(25_000)}NEWEST\n\n## Goal\nFIRST${'g'.repeat(25_000)}\n`);
-  expect(sections.map((section) => [section.id, section.title, section.text.length])).toEqual([['S1', 'status', 20_000], ['S2', 'goal', 20_000]]);
+  const sections = noteSectionList(`## Status\n${'s'.repeat(55_000)}NEWEST\n\n## Goal\nFIRST${'g'.repeat(55_000)}\n`);
+  expect(sections.map((section) => [section.id, section.title, section.text.length])).toEqual([['S1', 'status', 50_000], ['S2', 'goal', 50_000]]);
   expect(sections[0]!.text.endsWith('NEWEST')).toBe(true);
   expect(sections[1]!.text.startsWith('FIRST')).toBe(true);
 });
