@@ -102,6 +102,8 @@ note = "01_Projects/tesco-ocp-virt-iam.md"
 title = "EUnify users and data"
 client = "serco"
 note = "01_Projects/serco/serco-eunify.md"
+related = ["02_Areas/serco/eunify-dummy-users.md", "02_Areas/serco/eunify-uam-daily-report.md"]
+recent = { glob = "01_Projects/serco/serco-eunify-meetings-*.md", count = 3 }
 
 [initiatives.roar-cost-reduction]
 title = "Azure cost reduction"
