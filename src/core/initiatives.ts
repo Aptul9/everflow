@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { Config } from './config.ts';
@@ -15,12 +17,13 @@ import type { InitiativeLine, InitiativeSource, InitiativeSummary } from '../lib
 export { localTime, markSeen, readInitiatives, requestRefresh, workingDays } from './initiative-state.ts';
 
 const ENTRY = /^- (\d{4}-\d{2}-\d{2})(.{0,30}?) - (.+)$/;
-const MAX_ENTRIES = 150;
+const MAX_ENTRIES = 300;
 const ENTRY_CHARS = 700;
 const RETRY_MS = 30 * 60_000;
 
 export interface LogEntry { id: string; date: string; time: string; text: string }
-export interface NoteContext { goal: string; blockers: string[]; entries: LogEntry[] }
+// total: log entries of the window before the cap
+export interface NoteContext { goal: string; blockers: string[]; entries: LogEntry[]; total: number }
 
 // The note's ## sections by lower-case title, lines in order; text before the first heading is left out
 function noteSections(text: string): Map<string, string[]> {
@@ -49,6 +52,7 @@ export function noteContext(text: string, today: string, windowDays: number): No
     goal: (sections.get('goal') ?? []).join('\n').trim().slice(0, 1_500),
     blockers: (sections.get('blockers') ?? []).filter((line) => /^- \[ \] /.test(line)).slice(0, 12).map((line) => line.slice(6, 406)),
     entries: found.slice(0, MAX_ENTRIES).map((entry, index) => ({ id: `L${index + 1}`, ...entry })),
+    total: found.length,
   };
 }
 
@@ -170,8 +174,10 @@ export async function summarize(cfg: Config, db: DatabaseSync, id: string, optio
   }
 }
 
-const NOTE_SECTION_CHARS = 6_000;
-const NOTE_CHARS = 60_000;
+const NOTE_SECTION_CHARS = 20_000;
+const NOTE_CHARS = 100_000;
+const RELATED_CHARS = 12_000;
+const RELATED_TOTAL = 60_000;
 const MAX_PROPOSED = 12;
 const MAX_WAITS = 15;
 const clip = (max: number) => z.string().trim().transform((value) => value.slice(0, max));
@@ -230,19 +236,48 @@ function waitTexts(who: string, what: string, entry: LogEntry) {
     proposal: `1. Wait for the answer, in the log or in this ticket's chat.\n2. After 5 working days, draft a short written reminder in the same channel; send nothing without Antonio's yes.\n3. When the answer comes, end with STATUS: needs_you and what it says.` };
 }
 
-// The note split in sections for the proposer: every section except the log, each capped, in note order, with the id
-// a proposed ticket cites (S1, S2, ...)
-function noteSectionList(text: string): { id: string; title: string; text: string }[] {
+// The note split in sections: every section except the log, each capped, in note order, with the id a line or ticket
+// cites (S1, S2, ...). The status is a diary written oldest first, so a long one keeps its end; others keep their start
+export function noteSectionList(text: string): { id: string; title: string; text: string }[] {
   const parts: { id: string; title: string; text: string }[] = [];
   let total = 0;
   for (const [title, lines] of noteSections(text)) {
     if (title === 'log' || !title) continue;
-    const body = lines.join('\n').trim().slice(0, NOTE_SECTION_CHARS);
+    const whole = lines.join('\n').trim();
+    const body = title === 'status' ? whole.slice(-NOTE_SECTION_CHARS) : whole.slice(0, NOTE_SECTION_CHARS);
     if (!body || total + body.length > NOTE_CHARS) continue;
     parts.push({ id: `S${parts.length + 1}`, title, text: body });
     total += body.length;
   }
   return parts;
+}
+
+// Notes the initiative names besides its own: related paths, then the newest notes matching recent, each keeping its
+// end, with the id a line cites (R1, R2, ...). A missing or unreadable note is skipped
+export function relatedNotes(cfg: Config, id: string): { id: string; path: string; text: string }[] {
+  const initiative = cfg.initiatives[id];
+  if (!initiative) throw new Error(`Unknown initiative ${id}`);
+  const paths = [...(initiative.related ?? [])];
+  if (initiative.recent) {
+    const { glob, count } = initiative.recent;
+    const folder = glob.slice(0, glob.lastIndexOf('/') + 1);
+    const pattern = new RegExp(`^${glob.slice(folder.length).split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`, 'i');
+    let names: string[] = [];
+    try { names = readdirSync(join(cfg.vault.path, folder)).filter((name) => pattern.test(name)); } catch { /* no folder, no recent notes */ }
+    const mtime = (name: string) => { try { return statSync(join(cfg.vault.path, folder, name)).mtimeMs; } catch { return 0; } };
+    names.sort((a, b) => b.localeCompare(a) || mtime(b) - mtime(a));
+    paths.push(...names.map((name) => `${folder}${name}`).filter((path) => !paths.includes(path)).slice(0, count));
+  }
+  const notes: { id: string; path: string; text: string }[] = [];
+  let total = 0;
+  for (const path of paths) {
+    let text: string;
+    try { text = vaultNote(cfg.vault.path, path).text.trim().slice(-RELATED_CHARS); } catch { continue; }
+    if (!text || total + text.length > RELATED_TOTAL) continue;
+    notes.push({ id: `R${notes.length + 1}`, path, text });
+    total += text.length;
+  }
+  return notes;
 }
 
 export interface Proposed { tickets: number[]; waits: number[]; answered: number[] }

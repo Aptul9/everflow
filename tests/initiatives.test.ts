@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { openDb } from '../src/core/db.ts';
-import { localTime, markSeen, noteContext, parseSummary, proposeTickets, readInitiatives, refreshDue, refreshInitiatives, requestRefresh, workingDays } from '../src/core/initiatives.ts';
+import { localTime, markSeen, noteContext, noteSectionList, parseSummary, proposeTickets, readInitiatives, refreshDue, refreshInitiatives, relatedNotes, requestRefresh, workingDays } from '../src/core/initiatives.ts';
 import type { InitiativeSource } from '../src/lib/web-types.ts';
 import { kbFixture, provider, scriptedPeer } from './kb-support.ts';
 
@@ -54,6 +54,35 @@ test('the note gives its goal, open blockers and the dated log entries of the wi
   expect(context.entries.map((entry) => [entry.id, entry.date, entry.time])).toEqual([
     ['L1', '2026-11-18', '09:50'], ['L2', '2026-11-17', '12:04'], ['L3', '2026-11-11', '16:53 (Teams clock)']]);
   expect(context.entries[2]!.text).toContain('SENT Mohamed 4)');
+});
+
+test('the log is read up to 300 entries of the window and the total before the cut is kept', () => {
+  const log = Array.from({ length: 320 }, (_, index) => `- 2026-11-${String(1 + index % 18).padStart(2, '0')} ${String(index % 24).padStart(2, '0')}:00 - entry ${index}`).join('\n');
+  const context = noteContext(`## Log\n${log}\n`, '2026-11-18', 21);
+  expect(context.entries).toHaveLength(300);
+  expect(context.total).toBe(320);
+});
+
+test('a long status keeps its newest end, other long sections their start', () => {
+  const sections = noteSectionList(`## Status\n${'s'.repeat(25_000)}NEWEST\n\n## Goal\nFIRST${'g'.repeat(25_000)}\n`);
+  expect(sections.map((section) => [section.id, section.title, section.text.length])).toEqual([['S1', 'status', 20_000], ['S2', 'goal', 20_000]]);
+  expect(sections[0]!.text.endsWith('NEWEST')).toBe(true);
+  expect(sections[1]!.text.startsWith('FIRST')).toBe(true);
+});
+
+test('related notes come first, then the newest recent matches; missing files are skipped and a long note keeps its end', () => {
+  const { cfg } = fixture();
+  const dir = join(cfg.vault.path, '02_Areas');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'a.md'), `START${'a'.repeat(15_000)}END`);
+  for (const day of ['25', '26', '27']) writeFileSync(join(dir, `m-2026-11-${day}.md`), `meeting ${day}`);
+  cfg.initiatives.demo = { ...cfg.initiatives.demo!, related: ['02_Areas/a.md', '02_Areas/missing.md'], recent: { glob: '02_Areas/m-*.md', count: 2 } };
+  const notes = relatedNotes(cfg, 'demo');
+  expect(notes.map((note) => [note.id, note.path])).toEqual([['R1', '02_Areas/a.md'], ['R2', '02_Areas/m-2026-11-27.md'], ['R3', '02_Areas/m-2026-11-26.md']]);
+  expect(notes[0]!.text).toHaveLength(12_000);
+  expect(notes[0]!.text.endsWith('END')).toBe(true);
+  cfg.initiatives.demo = { ...cfg.initiatives.demo!, related: [], recent: { glob: '02_Areas/none-*.md', count: 3 } };
+  expect(relatedNotes(cfg, 'demo')).toEqual([]);
 });
 
 test('working days skip weekends and Rome local time decides the day', () => {
