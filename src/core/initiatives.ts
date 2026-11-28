@@ -196,7 +196,7 @@ export async function summarize(cfg: Config, db: DatabaseSync, id: string, optio
 const NOTE_SECTION_CHARS = 50_000;
 const NOTE_CHARS = 120_000;
 const RELATED_CHARS = 12_000;
-const RELATED_TOTAL = 60_000;
+const RELATED_TOTAL = 120_000;
 const MAX_PROPOSED = 12;
 const MAX_WAITS = 15;
 const clip = (max: number) => z.string().trim().transform((value) => value.slice(0, max));
