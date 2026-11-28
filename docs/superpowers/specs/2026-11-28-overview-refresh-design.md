@@ -93,7 +93,7 @@ reconcile, then summarize, then propose. Summary and proposer then see the clean
   - reword: new title.
   - wait, answered: as listed above.
   - Actor `overview` for all of them; closed tickets get `dismissed_by = 'overview_refresh'` (done ones too).
-- Restore puts a ticket back exactly as it was (owner choice). Before closing, the run saves the ticket's prior state in the close timeline row (lifecycle, report, report line, report_at, approved_at, title). A new restore path for `dismissed_by = 'overview_refresh'` writes that state back unchanged, so a wait keeps its start date and waiting days. It is allowed for done and dismissed refresh closes, also on approved waits, as long as the ticket still has no chat. Restore shows in Skipped and in Done this week. The existing `overview_chat` restore stays as it is.
+- Restore puts a ticket back exactly as it was (owner choice). Before closing, the run saves the ticket's prior state in a new nullable ticket column `prior` (JSON: lifecycle, report, report line, report_at, approved_at, title), cleared on restore. A new restore path for `dismissed_by = 'overview_refresh'` writes that state back unchanged, so a wait keeps its start date and waiting days. It is allowed for done and dismissed refresh closes, also on approved waits, as long as the ticket still has no chat. Restore shows in Skipped and in Done this week. The existing `overview_chat` restore stays as it is.
 - Every applied verdict writes a timeline row with reason and source; the run record `initiative.reconciled:<id>` keeps counts and dropped items.
 
 ### 5. Proposer against churn
