@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { Config } from './config.ts';
-import { localTime, readSetting as read, shiftDay, stored, writeSetting as write } from './initiative-state.ts';
+import { initiativeClients, localTime, readSetting as read, shiftDay, stored, writeSetting as write } from './initiative-state.ts';
 import type { Stored } from './initiative-state.ts';
 import { routeSchema, triageProviders } from './kb-agent.ts';
 import { modelChoice, triageRoute } from './settings.ts';
@@ -100,7 +100,7 @@ Return one JSON object only, no fences or prose:
 English. Keep names, files, versions and ticket keys exactly as written. No Markdown except \`code\` for files and versions.`;
 
 type Fetch = typeof fetch;
-export interface RefreshOptions { fetch?: Fetch; providers?: Readonly<Record<string, unknown>>; now?: () => number; signal?: AbortSignal }
+export interface RefreshOptions { fetch?: Fetch; providers?: Readonly<Record<string, unknown>>; now?: () => number; signal?: AbortSignal; clients?: readonly string[] }
 type Message = { role: 'user' | 'assistant'; content: string };
 const reply = z.looseObject({ content: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })) });
 
@@ -347,46 +347,60 @@ export async function proposeTickets(cfg: Config, db: DatabaseSync, id: string, 
   }
 }
 
-// Weekdays from [overview] hour, once a day, again after a failed run; or when the page asked
-export function refreshDue(db: DatabaseSync, cfg: Config, at = Date.now()): boolean {
-  if (!Object.keys(cfg.initiatives).length || !cfg.triage.providers.length) return false;
-  if (read(db, 'initiatives.requested')) return true;
+// The clients due: every client on weekdays from [overview] hour, once a day, again after a failed run; otherwise those
+// whose Refresh the page asked
+export function refreshDue(db: DatabaseSync, cfg: Config, at = Date.now()): string[] {
+  const clients = initiativeClients(cfg);
+  if (!clients.length || !cfg.triage.providers.length) return [];
+  if (read(db, 'initiatives.requested')) return clients;
   const local = localTime(at, cfg.overview.timezone);
-  if (local.weekend || local.hour < cfg.overview.hour) return false;
   let last: { day?: string; ok?: boolean; at?: number } = {};
   try { last = JSON.parse(read(db, 'initiatives.scheduled') ?? '{}') as typeof last; } catch { /* a broken mark runs again */ }
-  return last.day !== local.day || last.ok === false && at - Number(last.at ?? 0) >= RETRY_MS;
+  if (!local.weekend && local.hour >= cfg.overview.hour && (last.day !== local.day || last.ok === false && at - Number(last.at ?? 0) >= RETRY_MS)) return clients;
+  return clients.filter((client) => read(db, `initiatives.requested:${client}`));
 }
 
+// clients: whose initiatives run, all when absent; only a run of every client marks the daily slot
 export async function refreshInitiatives(cfg: Config, db: DatabaseSync, options: RefreshOptions = {}): Promise<void> {
   const now = options.now ?? Date.now;
   const started = now();
-  db.prepare("DELETE FROM setting WHERE key='initiatives.requested'").run();
-  write(db, 'initiatives.running', utc(new Date(started).toISOString()));
+  const all = initiativeClients(cfg);
+  const clients = options.clients ? all.filter((client) => options.clients!.includes(client)) : all;
+  const everyone = all.every((client) => clients.includes(client));
+  if (everyone) db.prepare("DELETE FROM setting WHERE key='initiatives.requested'").run();
   let ok = true;
-  try {
-    for (const id of Object.keys(cfg.initiatives)) {
-      const previous = stored(db, id);
-      try {
-        const summary = await summarize(cfg, db, id, options);
-        write(db, `initiative:${id}`, JSON.stringify({ at: utc(new Date(now()).toISOString()), summary, error: null, error_at: null } satisfies Stored));
-        if (cfg.overview.propose_tickets) {
-          // A failed proposal leaves the summary as it is; its outcome is kept for the record
-          try { write(db, `initiative.proposed:${id}`, JSON.stringify({ at: utc(new Date(now()).toISOString()), ...await proposeTickets(cfg, db, id, options), error: null })); }
-          catch (error) {
-            if (options.signal?.aborted) throw error;
-            write(db, `initiative.proposed:${id}`, JSON.stringify({ at: utc(new Date(now()).toISOString()), tickets: [], waits: [], answered: [], error: error instanceof Error ? error.message : String(error) }));
-          }
-        }
-      } catch (error) {
-        if (options.signal?.aborted) throw error;
-        ok = false;
-        write(db, `initiative:${id}`, JSON.stringify({ ...previous, error: error instanceof Error ? error.message : String(error), error_at: utc(new Date(now()).toISOString()) } satisfies Stored));
-      }
-    }
-  } finally {
-    db.prepare("DELETE FROM setting WHERE key='initiatives.running'").run();
+  for (const client of clients) {
+    db.prepare('DELETE FROM setting WHERE key=?').run(`initiatives.requested:${client}`);
+    write(db, `initiatives.running:${client}`, utc(new Date(now()).toISOString()));
+    try { if (!await refreshClient(cfg, db, client, options)) ok = false; }
+    finally { db.prepare('DELETE FROM setting WHERE key=?').run(`initiatives.running:${client}`); }
   }
   const local = localTime(started, cfg.overview.timezone);
-  if (!local.weekend && local.hour >= cfg.overview.hour) write(db, 'initiatives.scheduled', JSON.stringify({ day: local.day, ok, at: started }));
+  if (everyone && !local.weekend && local.hour >= cfg.overview.hour) write(db, 'initiatives.scheduled', JSON.stringify({ day: local.day, ok, at: started }));
+}
+
+// One client's initiatives in config order; false when one of them failed
+async function refreshClient(cfg: Config, db: DatabaseSync, client: string, options: RefreshOptions): Promise<boolean> {
+  const now = options.now ?? Date.now;
+  let ok = true;
+  for (const id of Object.keys(cfg.initiatives).filter((candidate) => cfg.initiatives[candidate]!.client === client)) {
+    const previous = stored(db, id);
+    try {
+      const summary = await summarize(cfg, db, id, options);
+      write(db, `initiative:${id}`, JSON.stringify({ at: utc(new Date(now()).toISOString()), summary, error: null, error_at: null } satisfies Stored));
+      if (cfg.overview.propose_tickets) {
+        // A failed proposal leaves the summary as it is; its outcome is kept for the record
+        try { write(db, `initiative.proposed:${id}`, JSON.stringify({ at: utc(new Date(now()).toISOString()), ...await proposeTickets(cfg, db, id, options), error: null })); }
+        catch (error) {
+          if (options.signal?.aborted) throw error;
+          write(db, `initiative.proposed:${id}`, JSON.stringify({ at: utc(new Date(now()).toISOString()), tickets: [], waits: [], answered: [], error: error instanceof Error ? error.message : String(error) }));
+        }
+      }
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      ok = false;
+      write(db, `initiative:${id}`, JSON.stringify({ ...previous, error: error instanceof Error ? error.message : String(error), error_at: utc(new Date(now()).toISOString()) } satisfies Stored));
+    }
+  }
+  return ok;
 }

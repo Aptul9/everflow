@@ -113,8 +113,8 @@ test('refresh asks the provider without tools, repairs once, and stores a summar
   using db = openDb(cfg.db.path);
   const good = { state: 'needs_you', headline: 'v2.13 waits on you', now: [{ text: 'Liubomir answered', src: ['L1'] }] };
   await using peer = await scriptedPeer((_body, index) => ({ body: { content: [{ type: 'text', text: index === 0 ? '{"state":"moving"' : JSON.stringify(good) }] } }));
-  requestRefresh(db);
-  expect(refreshDue(db, cfg)).toBe(true);
+  requestRefresh(db, 'acme');
+  expect(refreshDue(db, cfg)).toEqual(['acme']);
   await refreshInitiatives(cfg, db, { providers: { first: provider(peer.baseURL) } });
   expect(peer.requests).toHaveLength(2);
   expect(peer.requests[0]).not.toHaveProperty('tools');
@@ -125,8 +125,8 @@ test('refresh asks the provider without tools, repairs once, and stores a summar
   const state = readInitiatives(db, cfg);
   expect(state.initiatives[0]).toMatchObject({ id: 'demo', client: 'acme', error: null, waits: [], summary: { state: 'needs_you', model: 'first/synthetic-small' } });
   expect(state.initiatives[0]!.summary!.now.map((line) => line.text)).toEqual(['Liubomir answered']);
-  expect(state.requested).toBe(false);
-  expect(refreshDue(db, cfg)).toBe(false);
+  expect(state.clients.acme).toMatchObject({ requested: false, refreshing: false });
+  expect(refreshDue(db, cfg)).toEqual([]);
 });
 
 test('tickets naming the initiative note are offered first, ahead of the client\'s newer tickets', async () => {
@@ -138,7 +138,7 @@ test('tickets naming the initiative note are offered first, ahead of the client\
   }
   const good = { state: 'moving', headline: 'x', now: [{ text: 'a', src: ['L1'] }] };
   await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: JSON.stringify(good) }] } }));
-  requestRefresh(db);
+  requestRefresh(db, 'acme');
   await refreshInitiatives(cfg, db, { providers: { first: provider(peer.baseURL) } });
   const tickets = JSON.parse(peer.requests[0]!.messages[0]!.content as string).tickets as { id: string; title: string }[];
   expect(tickets).toHaveLength(30);
@@ -155,25 +155,58 @@ test('a failed refresh keeps the last summary, shows the error and tries again a
   await refreshInitiatives(cfg, db, { providers });
   fail = true;
   vi.setSystemTime(new Date('2026-11-19T09:00:00Z'));
-  expect(refreshDue(db, cfg)).toBe(true);
+  expect(refreshDue(db, cfg)).toEqual(['acme']);
   await refreshInitiatives(cfg, db, { providers });
   const view = readInitiatives(db, cfg).initiatives[0]!;
   expect(view.summary?.headline).toBe('h');
   expect(view.error).toMatch(/HTTP 503/);
-  expect(refreshDue(db, cfg)).toBe(false);
+  expect(refreshDue(db, cfg)).toEqual([]);
   vi.setSystemTime(new Date('2026-11-19T09:31:00Z'));
-  expect(refreshDue(db, cfg)).toBe(true);
+  expect(refreshDue(db, cfg)).toEqual(['acme']);
 });
 
 test('the daily run waits for the hour on weekdays and never runs without initiatives', () => {
   const { cfg } = fixture();
   using db = openDb(cfg.db.path);
-  expect(refreshDue(db, cfg, Date.parse('2026-11-18T06:30:00Z'))).toBe(false);
-  expect(refreshDue(db, cfg, Date.parse('2026-11-18T07:00:00Z'))).toBe(true);
-  expect(refreshDue(db, cfg, Date.parse('2026-11-21T09:00:00Z'))).toBe(false);
+  expect(refreshDue(db, cfg, Date.parse('2026-11-18T06:30:00Z'))).toEqual([]);
+  expect(refreshDue(db, cfg, Date.parse('2026-11-18T07:00:00Z'))).toEqual(['acme']);
+  expect(refreshDue(db, cfg, Date.parse('2026-11-21T09:00:00Z'))).toEqual([]);
   cfg.initiatives = {};
-  requestRefresh(db);
-  expect(refreshDue(db, cfg)).toBe(false);
+  requestRefresh(db, 'acme');
+  expect(refreshDue(db, cfg)).toEqual([]);
+});
+
+test('a refresh request for one client runs only that client\'s initiatives and does not mark the day', async () => {
+  const { cfg } = fixture();
+  cfg.initiatives.other = { title: 'Other', client: 'beta', note: '01_Projects/demo.md' };
+  using db = openDb(cfg.db.path);
+  const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
+  await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: JSON.stringify(good) }] } }));
+  // before the daily hour, so only the request is due
+  vi.setSystemTime(new Date('2026-11-18T06:00:00Z'));
+  requestRefresh(db, 'acme');
+  expect(refreshDue(db, cfg)).toEqual(['acme']);
+  expect(readInitiatives(db, cfg).clients).toMatchObject({ acme: { requested: true }, beta: { requested: false } });
+  await refreshInitiatives(cfg, db, { clients: ['acme'], providers: { first: provider(peer.baseURL) } });
+  expect(db.prepare("SELECT key FROM setting WHERE key LIKE 'initiative:%' ORDER BY key").all()).toEqual([{ key: 'initiative:demo' }]);
+  expect(db.prepare("SELECT 1 FROM setting WHERE key='initiatives.scheduled'").get()).toBeUndefined();
+  expect(readInitiatives(db, cfg).clients.acme).toMatchObject({ requested: false, refreshing: false, at: expect.any(String) });
+  expect(refreshDue(db, cfg)).toEqual([]);
+});
+
+test('the daily slot is due for every client and a run of all of them marks the day', async () => {
+  const { cfg } = fixture();
+  cfg.initiatives.other = { title: 'Other', client: 'beta', note: '01_Projects/demo.md' };
+  using db = openDb(cfg.db.path);
+  const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
+  await using peer = await scriptedPeer(() => ({ body: { content: [{ type: 'text', text: JSON.stringify(good) }] } }));
+  expect(refreshDue(db, cfg)).toEqual(['acme', 'beta']);
+  // a request left by an older build counts for every client
+  db.prepare("INSERT INTO setting(key,value,updated_at) VALUES ('initiatives.requested','x','x')").run();
+  await refreshInitiatives(cfg, db, { clients: refreshDue(db, cfg), providers: { first: provider(peer.baseURL) } });
+  expect(db.prepare("SELECT key FROM setting WHERE key LIKE 'initiative:%' ORDER BY key").all()).toEqual([{ key: 'initiative:demo' }, { key: 'initiative:other' }]);
+  expect(db.prepare("SELECT 1 FROM setting WHERE key='initiatives.requested'").get()).toBeUndefined();
+  expect(refreshDue(db, cfg)).toEqual([]);
 });
 
 test('page opens are counted per local day', () => {
@@ -218,7 +251,7 @@ test('a failed proposal is recorded and leaves the summary of the same run in pl
   using db = openDb(cfg.db.path);
   const good = { state: 'moving', headline: 'h', now: [{ text: 'a', src: ['L1'] }] };
   await using peer = await scriptedPeer((body) => ({ body: { content: [{ type: 'text', text: String((body as { system?: string }).system ?? '').includes('ticket list') ? 'broken' : JSON.stringify(good) }] } }));
-  requestRefresh(db);
+  requestRefresh(db, 'acme');
   await refreshInitiatives(cfg, db, { providers: { first: provider(peer.baseURL) } });
   expect(readInitiatives(db, cfg).initiatives[0]).toMatchObject({ error: null, summary: { headline: 'h' } });
   expect(JSON.parse(String(db.prepare("SELECT value FROM setting WHERE key='initiative.proposed:demo'").get()!.value))).toMatchObject({ tickets: [], waits: [], answered: [], error: 'Proposed tickets are not valid JSON of the asked shape; answer starts: broken' });

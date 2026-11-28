@@ -33,7 +33,7 @@ function view(id: string, client: string, title: string): InitiativeView {
 }
 function initiatives(): InitiativesState {
   return { initiatives: [view('acme-access', 'acme', 'Access'), view('acme-cost', 'acme', 'Cost'), view('beta-move', 'beta', 'Move')], today: '2026-11-23', views: {},
-    requested: false, refreshing: false, providers: true };
+    clients: { acme: { requested: false, refreshing: false, at: null }, beta: { requested: false, refreshing: false, at: null } }, providers: true };
 }
 function board(origin: string | null): OverviewState {
   const base = uiState();

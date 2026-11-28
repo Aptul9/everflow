@@ -184,8 +184,10 @@ export interface InitiativeView {
   id: string; title: string; client: string; note: string; at: string | null; summary: InitiativeSummary | null; error: string | null; error_at: string | null;
   waits: InitiativeWait[];
 }
+// clients: per client of the initiatives, whether a Refresh is asked or running and when its summaries were last written
+export interface InitiativeClientState { requested: boolean; refreshing: boolean; at: string | null }
 export interface InitiativesState {
-  initiatives: InitiativeView[]; today: string; views: Record<string, number>; requested: boolean; refreshing: boolean; providers: boolean;
+  initiatives: InitiativeView[]; today: string; views: Record<string, number>; clients: Record<string, InitiativeClientState>; providers: boolean;
 }
 // The client's chat of the day on the Overview and the guide: opened (created at the first open of the day), and its state
 export interface ClientChatOpen { client: string; day: string; session_id: string; directory: string }

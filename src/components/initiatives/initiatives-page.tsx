@@ -245,9 +245,9 @@ export function InitiativesPage(props: { initialState: InitiativesState; initial
     }));
     setGuides(Object.fromEntries(found.filter((entry) => !!entry)));
   }, [idsKey]);
-  const post = useCallback(async (action: 'refresh' | 'seen') => {
+  const post = useCallback(async (action: 'refresh' | 'seen', client?: string) => {
     const response = await fetch(`/api/initiatives/${action}`, { method: 'POST', credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', 'x-everflow-token': props.token }, body: '{}' });
+      headers: { 'content-type': 'application/json', 'x-everflow-token': props.token }, body: JSON.stringify(client ? { client } : {}) });
     if (signedOut(response)) return;
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
@@ -265,9 +265,13 @@ export function InitiativesPage(props: { initialState: InitiativesState; initial
     window.sessionStorage.setItem(key, state.today);
     void post('seen').catch(() => {});
   }, [post, state.today]);
-  const busy = state.refreshing || state.requested;
   const view = state.initiatives.find((item) => item.id === selected) ?? state.initiatives[0];
-  const updated = state.initiatives.map((item) => item.at).filter((at): at is string => !!at).sort().at(-1);
+  // Refresh acts on the client of the initiative open below, and shows that client's state
+  const client = view?.client;
+  const clientState = client ? state.clients[client] : undefined;
+  const busy = !!clientState && (clientState.refreshing || clientState.requested);
+  const updated = clientState?.at;
+  const clientName = client ? client.charAt(0).toUpperCase() + client.slice(1) : '';
   return <div className="min-h-dvh">
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur-md">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6">
@@ -283,9 +287,9 @@ export function InitiativesPage(props: { initialState: InitiativesState; initial
           <a href="/overview" aria-current="page" className="rounded-md bg-card px-3 py-1 font-medium shadow-xs">Overview</a>
         </nav>
         <p className="text-xs text-muted-foreground sm:ml-auto">{busy ? 'Refreshing…' : updated ? `Updated ${formatTime(updated)}` : 'Not refreshed yet'}</p>
-        <Button type="button" variant="outline" size="sm" disabled={busy || !state.initiatives.length || !state.providers}
-          onClick={() => { void post('refresh').then(load, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))); }}>
-          <RefreshCw aria-hidden="true" className={cn(busy && 'animate-spin')} />Refresh</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy || !client || !state.providers}
+          onClick={() => { void post('refresh', client).then(load, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))); }}>
+          <RefreshCw aria-hidden="true" className={cn(busy && 'animate-spin')} />{`Refresh ${clientName}`.trim()}</Button>
         {props.signOut && <Button variant="ghost" size="sm" className="text-muted-foreground"
           onClick={() => { void fetch('/api/logout', { method: 'POST', credentials: 'same-origin' }).then((r) => r.headers.get('x-everflow-logout') ?? '/login', () => '/login').then((to) => window.location.assign(to)); }}>
           <LogOut aria-hidden="true" />Sign out</Button>}

@@ -145,15 +145,17 @@ export function initiativesGet(request: Request): Response {
   } catch (error) { return errorResponse(error); }
 }
 
-// refresh: the daemon sums the initiatives up again at its next tick; seen: counts a page open for the pilot
+const refreshBody = z.strictObject({ client: z.string().min(1).max(40) });
+
+// refresh: the daemon sums the client's initiatives up again at its next tick; seen: counts a page open for the pilot
 export async function initiativesPost(request: Request, action: string): Promise<Response> {
   try {
     const current = instance();
     guardPost(request.headers, current);
-    await body(request, empty);
     if (action !== 'refresh' && action !== 'seen') throw new HttpError(404, 'action.not-found', 'Action not found');
-    if (action === 'refresh' && !Object.keys(current.config.initiatives).length) throw new HttpError(409, 'initiatives.none', 'No initiative configured');
-    const result = withDatabase(true, (db) => action === 'refresh' ? (requestRefresh(db), { requested: true }) : { views: markSeen(db, current.config) });
+    const client = action === 'refresh' ? (await body(request, refreshBody) as { client: string }).client : (await body(request, empty), '');
+    if (action === 'refresh' && !Object.values(current.config.initiatives).some((initiative) => initiative.client === client)) throw new HttpError(409, 'initiatives.none', `No initiative configured for ${client}`);
+    const result = withDatabase(true, (db) => action === 'refresh' ? (requestRefresh(db, client), { requested: true }) : { views: markSeen(db, current.config) });
     return Response.json(result, { headers: { 'cache-control': 'no-store' } });
   } catch (error) { return errorResponse(error); }
 }

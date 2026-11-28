@@ -50,7 +50,12 @@ export function stored(db: DatabaseSync, id: string): Stored {
   catch { return { at: null, summary: null, error: null, error_at: null }; }
 }
 
-export function requestRefresh(db: DatabaseSync): void { writeSetting(db, 'initiatives.requested', utc()); }
+// One request per client: Refresh on the page runs that client's initiatives only
+export function requestRefresh(db: DatabaseSync, client: string): void { writeSetting(db, `initiatives.requested:${client}`, utc()); }
+
+export function initiativeClients(cfg: Pick<Config, 'initiatives'>): string[] {
+  return [...new Set(Object.values(cfg.initiatives).map((initiative) => initiative.client))].sort();
+}
 
 // One count per page open and day, for the pilot's use test
 export function markSeen(db: DatabaseSync, cfg: Config, at = Date.now()): Record<string, number> {
@@ -76,7 +81,8 @@ export function ticketWaits(db: DatabaseSync, id: string, today: string): Initia
 
 export function readInitiatives(db: DatabaseSync, cfg: Config, at = Date.now()): InitiativesState {
   const today = localTime(at, cfg.overview.timezone).day;
-  const running = readSetting(db, 'initiatives.running');
+  // initiatives.requested without a client: a request left by an older build, for every client
+  const everyone = !!readSetting(db, 'initiatives.requested');
   let views: Record<string, number> = {};
   try { views = JSON.parse(readSetting(db, 'initiatives.views') ?? '{}') as Record<string, number>; } catch { /* none counted */ }
   const initiatives = Object.entries(cfg.initiatives).map(([id, initiative]): InitiativeView => {
@@ -84,8 +90,12 @@ export function readInitiatives(db: DatabaseSync, cfg: Config, at = Date.now()):
     return { id, title: initiative.title, client: initiative.client, note: initiative.note, at: record.at, summary: record.summary, error: record.error, error_at: record.error_at,
       waits: ticketWaits(db, id, today) };
   });
-  return { initiatives, today, views, requested: !!readSetting(db, 'initiatives.requested'),
-    refreshing: !!running && at - Date.parse(running) < STALE_RUN_MS, providers: cfg.triage.providers.length > 0 };
+  const clients = Object.fromEntries(initiativeClients(cfg).map((client) => {
+    const running = readSetting(db, `initiatives.running:${client}`);
+    const updated = initiatives.filter((item) => item.client === client).map((item) => item.at).filter((value): value is string => !!value).sort().at(-1) ?? null;
+    return [client, { requested: everyone || !!readSetting(db, `initiatives.requested:${client}`), refreshing: !!running && at - Date.parse(running) < STALE_RUN_MS, at: updated }];
+  }));
+  return { initiatives, today, views, clients, providers: cfg.triage.providers.length > 0 };
 }
 
 // Guide of an initiative: setting explainer:<id> holds the last guide, its source note mtime and the last error;

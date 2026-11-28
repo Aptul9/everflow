@@ -29,7 +29,8 @@ function acme(): InitiativeView {
 
 function state(): InitiativesState {
   return { initiatives: [acme(), { id: 'example-platform', title: 'Platform project', client: 'example', note: '01_Projects/example/example-platform.md', at: null, summary: null,
-    error: 'Provider first HTTP 503', error_at: '2026-11-18T07:01:00.000000Z', waits: [] }], today: '2026-11-18', views: {}, requested: false, refreshing: false, providers: true };
+    error: 'Provider first HTTP 503', error_at: '2026-11-18T07:01:00.000000Z', waits: [] }], today: '2026-11-18', views: {},
+    clients: { acme: { requested: false, refreshing: false, at: '2026-11-18T07:00:00.000000Z' }, example: { requested: false, refreshing: false, at: null } }, providers: true };
 }
 
 // The board state: the board's own tickets plus acme's tickets, which show only on the Overview
@@ -88,8 +89,10 @@ test('a failed initiative says so, the open is counted once a day, and Refresh a
   const detail = screen.getByRole('region', { name: 'example Platform project' });
   expect(within(detail).getAllByRole('alert')[0]!.textContent).toContain('HTTP 503');
   await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/initiatives/seen', expect.objectContaining({ method: 'POST' })));
-  await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/initiatives/refresh', expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'x-everflow-token': ACTION }) })));
+  expect(screen.getByText('Not refreshed yet')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh Example' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/initiatives/refresh', expect.objectContaining({ method: 'POST', body: '{"client":"example"}',
+    headers: expect.objectContaining({ 'x-everflow-token': ACTION }) })));
   cleanup();
   render(<InitiativesPage {...props()} />);
   expect(fetcher.mock.calls.filter(([url]) => url === '/api/initiatives/seen')).toHaveLength(1);
