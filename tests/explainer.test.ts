@@ -330,34 +330,14 @@ test('stream parsing handles CRLF split across chunks and rejects oversized stre
   await expect(generateExplainer(cfg, db, 'demo', { ...options, fetch: oversized })).rejects.toThrow('stream exceeds 2000000 bytes');
 });
 
-test('due: asked by the page, or on weekdays after the summary run when the note changed; a failure waits two hours', () => {
+test('due only when the page asks: no weekday run regenerates a guide on its own', () => {
   const { cfg } = fixture();
   using db = openDb(cfg.db.path);
   const at = Date.parse(AT);
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(false);
+  expect(explainerDue(db, cfg, 'demo')).toBe(false);
   writeSetting(db, 'initiatives.scheduled', JSON.stringify({ day: '2026-11-18', ok: true, at }));
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(true);
-  expect(explainerDue(db, cfg, 'demo', Date.parse('2026-11-18T06:30:00Z'))).toBe(false);
-  expect(explainerDue(db, cfg, 'demo', Date.parse('2026-11-21T09:00:00Z'))).toBe(false);
-  expect(explainerDue(db, cfg, 'other', at)).toBe(false);
-
-  const mtime = statSync(join(cfg.vault.path, '01_Projects/demo.md')).mtimeMs;
-  const store = (fields: object) => writeSetting(db, 'explainer:demo', JSON.stringify({ at: null, explainer: { title: 'Demo' }, error: null, error_at: null, note_mtime: mtime, ...fields }));
-  store({ at: '2026-11-16T09:00:00Z' });
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(false);
-  store({ at: '2026-11-16T09:00:00Z', note_mtime: mtime - 1_000 });
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(true);
-  store({ at: '2026-11-18T01:00:00Z', note_mtime: mtime - 1_000 });
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(false);
-  store({ at: '2026-11-16T09:00:00Z', note_mtime: mtime - 1_000, error: 'x', error_at: '2026-11-18T08:00:00Z' });
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(false);
-  expect(explainerDue(db, cfg, 'demo', at + 2 * 3_600_000)).toBe(true);
-  store({ at: '2026-11-16T09:00:00Z', error: 'x', error_at: '2026-11-18T06:00:00Z' });
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(true);
-  writeSetting(db, 'explainer:demo', JSON.stringify({ at: null, explainer: null, error: 'x', error_at: '2026-11-18T08:30:00Z', note_mtime: null }));
-  expect(explainerDue(db, cfg, 'demo', at)).toBe(false);
-
-  expect(explainerDue(db, cfg, 'demo', Date.parse('2026-11-21T09:00:00Z'))).toBe(false);
+  expect(explainerDue(db, cfg, 'demo')).toBe(false);
   requestExplainer(db, 'demo');
-  expect(explainerDue(db, cfg, 'demo', Date.parse('2026-11-21T09:00:00Z'))).toBe(true);
+  expect(explainerDue(db, cfg, 'demo')).toBe(true);
+  expect(explainerDue(db, cfg, 'other')).toBe(false);
 });

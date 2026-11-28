@@ -23,8 +23,6 @@ const NOTE_BYTES = 60_000;
 const NOTES_BYTES = 250_000;
 const MAX_NOTES = 10;
 const MAX_TICKETS = 40;
-const RETRY_MS = 2 * 3_600_000;
-const REGENERATE_MS = 20 * 3_600_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const STREAM_BYTES = 2_000_000;
 
@@ -459,18 +457,7 @@ export async function refreshExplainer(cfg: Config, db: DatabaseSync, id: string
   }
 }
 
-// Asked by the page; else on weekdays after the day's summary run, when the note changed since the last guide (at most daily)
-export function explainerDue(db: DatabaseSync, cfg: Config, id: string, at = Date.now()): boolean {
-  if (!cfg.initiatives[id] || !cfg.triage.providers.length) return false;
-  if (read(db, `explainer.requested:${id}`)) return true;
-  const local = localTime(at, cfg.overview.timezone);
-  if (local.weekend || local.hour < cfg.overview.hour) return false;
-  let scheduled: { day?: string } = {};
-  try { scheduled = JSON.parse(read(db, 'initiatives.scheduled') ?? '{}') as typeof scheduled; } catch { /* no run today */ }
-  if (scheduled.day !== local.day) return false;
-  const record = storedExplainer(db, id);
-  if (record.error_at) return at - Date.parse(record.error_at) >= RETRY_MS;
-  if (!record.explainer) return true;
-  const mtime = noteMtime(cfg, id);
-  return mtime !== null && (record.note_mtime === null || mtime > record.note_mtime) && at - Date.parse(record.at ?? '') >= REGENERATE_MS;
+// Only when the guide page asks; nothing regenerates a guide on a schedule
+export function explainerDue(db: DatabaseSync, cfg: Config, id: string): boolean {
+  return !!cfg.initiatives[id] && cfg.triage.providers.length > 0 && !!read(db, `explainer.requested:${id}`);
 }

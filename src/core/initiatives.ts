@@ -19,7 +19,6 @@ export { localTime, markSeen, readInitiatives, requestRefresh, workingDays } fro
 const ENTRY = /^- (\d{4}-\d{2}-\d{2})(.{0,30}?) - (.+)$/;
 const MAX_ENTRIES = 300;
 const ENTRY_CHARS = 700;
-const RETRY_MS = 30 * 60_000;
 
 export interface LogEntry { id: string; date: string; time: string; text: string }
 // total: log entries of the window before the cap
@@ -481,36 +480,26 @@ function applyVerdict(db: DatabaseSync, id: string, item: z.output<typeof verdic
   }
 }
 
-// The clients due: every client on weekdays from [overview] hour, once a day, again after a failed run; otherwise those
-// whose Refresh the page asked
-export function refreshDue(db: DatabaseSync, cfg: Config, at = Date.now()): string[] {
+// The clients whose Refresh the page asked; nothing runs on a schedule
+export function refreshDue(db: DatabaseSync, cfg: Config): string[] {
   const clients = initiativeClients(cfg);
   if (!clients.length || !cfg.triage.providers.length) return [];
   if (read(db, 'initiatives.requested')) return clients;
-  const local = localTime(at, cfg.overview.timezone);
-  let last: { day?: string; ok?: boolean; at?: number } = {};
-  try { last = JSON.parse(read(db, 'initiatives.scheduled') ?? '{}') as typeof last; } catch { /* a broken mark runs again */ }
-  if (!local.weekend && local.hour >= cfg.overview.hour && (last.day !== local.day || last.ok === false && at - Number(last.at ?? 0) >= RETRY_MS)) return clients;
   return clients.filter((client) => read(db, `initiatives.requested:${client}`));
 }
 
-// clients: whose initiatives run, all when absent; only a run of every client marks the daily slot
+// clients: whose initiatives run, all when absent
 export async function refreshInitiatives(cfg: Config, db: DatabaseSync, options: RefreshOptions = {}): Promise<void> {
   const now = options.now ?? Date.now;
-  const started = now();
   const all = initiativeClients(cfg);
   const clients = options.clients ? all.filter((client) => options.clients!.includes(client)) : all;
-  const everyone = all.every((client) => clients.includes(client));
-  if (everyone) db.prepare("DELETE FROM setting WHERE key='initiatives.requested'").run();
-  let ok = true;
+  if (all.every((client) => clients.includes(client))) db.prepare("DELETE FROM setting WHERE key='initiatives.requested'").run();
   for (const client of clients) {
     db.prepare('DELETE FROM setting WHERE key=?').run(`initiatives.requested:${client}`);
     write(db, `initiatives.running:${client}`, utc(new Date(now()).toISOString()));
-    try { if (!await refreshClient(cfg, db, client, options)) ok = false; }
+    try { await refreshClient(cfg, db, client, options); }
     finally { db.prepare('DELETE FROM setting WHERE key=?').run(`initiatives.running:${client}`); }
   }
-  const local = localTime(started, cfg.overview.timezone);
-  if (everyone && !local.weekend && local.hour >= cfg.overview.hour) write(db, 'initiatives.scheduled', JSON.stringify({ day: local.day, ok, at: started }));
 }
 
 // One client's initiatives in config order; false when one of them failed
