@@ -50,8 +50,9 @@ export interface TicketCard {
   reason: string | null;
   // Why the AI proposed it, with the note sections (S) and log entries (L) it cites; null on other and older tickets
   why: { text: string; sources: { id: string; kind: 'log' | 'section'; date?: string; text: string }[] } | null;
-  // 'overview_chat' when the client's Overview chat dismissed it; restorable: Ripristina puts it back among the proposals
-  dismissed_by: 'overview_chat' | null;
+  // 'overview_chat' when the client's Overview chat dismissed it, 'overview_refresh' when the Overview refresh closed it;
+  // restorable: Ripristina puts it back (a chat's dismissal among the proposals, a refresh close to the state it had)
+  dismissed_by: 'overview_chat' | 'overview_refresh' | null;
   restorable: boolean;
   timeline_revision: string;
   messages: SourceMessage[];

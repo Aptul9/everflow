@@ -51,8 +51,10 @@ export interface Ticket {
   initiative?: string | null;
   // AI tickets: JSON {text, sources} with the note sections and log entries the proposer cited
   why?: string | null;
-  // 'overview_chat' when the client's Overview chat dismissed it
+  // 'overview_chat' when the client's Overview chat dismissed it, 'overview_refresh' when the Overview refresh closed it
   dismissed_by?: string | null;
+  // JSON of the state before the Overview refresh closed it
+  prior?: string | null;
 }
 
 export interface Message {
@@ -744,7 +746,7 @@ function closeFuture(db: DatabaseSync, ticket: number, at: string, keepUnseen = 
   }
 }
 
-export type Actor = 'you' | 'chat' | 'agent' | 'overview chat';
+export type Actor = 'you' | 'chat' | 'agent' | 'overview chat' | 'overview';
 
 function finishTicket(db: DatabaseSync, ticket: number, lifecycle: 'done' | 'dismissed', reason: string, at?: string, actor: Actor = 'you'): number {
   if (typeof reason !== 'string') throw new TicketError('ticket.invalid-input', 'Correction reason must be a string');
@@ -789,18 +791,45 @@ export function dismissFromChat(db: DatabaseSync, client: string, tickets: reado
   });
 }
 
-// Only a proposal the Overview chat dismissed, never approved and with no chat, goes back where it was
-export function restorable(row: Pick<Ticket, 'lifecycle' | 'approved_at' | 'session_id' | 'dismissed_by'>): boolean {
+// The state the Overview refresh saves before closing a ticket and writes back on restore
+const PRIOR_FIELDS = ['lifecycle', 'report', 'report_line', 'report_at', 'approved_at', 'title', 'closed_at', 'last_activity_at'] as const;
+
+// The Overview refresh closes a stale AI ticket with no chat: done when the note shows it done, dismissed when overtaken
+// or a duplicate. Its state is kept so Restore puts it back exactly, a wait with its start day. False when not eligible.
+export function refreshClose(db: DatabaseSync, ticket: number, lifecycle: 'done' | 'dismissed', reason: string, at?: string): boolean {
+  return transaction(db, () => {
+    const row = getTicket(db, ticket);
+    if (row.origin !== 'ai' || row.session_id || row.merged_into || row.lifecycle === 'done' || row.lifecycle === 'dismissed') return false;
+    db.prepare('UPDATE ticket SET prior=? WHERE id=?').run(JSON.stringify(Object.fromEntries(PRIOR_FIELDS.map((field) => [field, row[field]]))), ticket);
+    finishTicket(db, ticket, lifecycle, reason, at, 'overview');
+    db.prepare("UPDATE ticket SET dismissed_by='overview_refresh' WHERE id=?").run(ticket);
+    return true;
+  });
+}
+
+// A proposal the Overview chat dismissed, never approved and with no chat, goes back among the proposals; a ticket the
+// Overview refresh closed, still with no chat and not merged, goes back to the state it had
+export function restorable(row: Pick<Ticket, 'lifecycle' | 'approved_at' | 'session_id' | 'dismissed_by' | 'merged_into' | 'prior'>): boolean {
+  if (row.dismissed_by === 'overview_refresh') return (row.lifecycle === 'done' || row.lifecycle === 'dismissed') && !row.session_id && !row.merged_into && !!row.prior;
   return row.lifecycle === 'dismissed' && row.dismissed_by === 'overview_chat' && !row.approved_at && !row.session_id;
 }
 
 export function restoreTicket(db: DatabaseSync, ticket: number, at?: string): number {
   return transaction(db, () => {
     const now = utc(at);
-    if (!restorable(getTicket(db, ticket))) throw new TicketError('ticket.conflict', 'Only a proposal the Overview chat dismissed, never started and with no chat, can be restored');
+    const row = getTicket(db, ticket);
+    if (!restorable(row)) throw new TicketError('ticket.conflict', row.dismissed_by === 'overview_refresh' ? 'Only a ticket the Overview refresh closed, with no chat and not merged, can be restored'
+      : 'Only a proposal the Overview chat dismissed, never started and with no chat, can be restored');
+    const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM timeline').get()!.seq);
+    if (row.dismissed_by === 'overview_refresh') {
+      const prior = JSON.parse(row.prior!) as Record<(typeof PRIOR_FIELDS)[number], string | null>;
+      db.prepare(`UPDATE ticket SET ${PRIOR_FIELDS.map((field) => `${field}=?`).join(',')},dismissed_by=NULL,prior=NULL,cleared_at=NULL WHERE id=?`)
+        .run(...PRIOR_FIELDS.map((field) => prior[field] ?? null), ticket);
+      history(db, ticket, now, 'status', 'you', 'Restored: closed by the Overview refresh', `restore:ticket:${ticket}:${seq}`);
+      return ticket;
+    }
     db.prepare(`UPDATE ticket SET lifecycle='proposed',closed_at=NULL,report=NULL,report_line=NULL,report_at=NULL,dismissed_by=NULL,cleared_at=NULL,
       last_activity_at=? WHERE id=?`).run(now, ticket);
-    const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM timeline').get()!.seq);
     history(db, ticket, now, 'status', 'you', 'Restored: dismissed by the Overview chat', `restore:ticket:${ticket}:${seq}`);
     return ticket;
   });

@@ -1376,3 +1376,45 @@ test.each([
   db.prepare('UPDATE job SET payload=? WHERE id=?').run(JSON.stringify(scope), job.id);
   rejectedTitleScope(db, job, input, owner, decision({ proposal: 'Must not apply without matching metadata scope' }));
 });
+
+test('a ticket the Overview refresh closed goes back exactly as it was on restore, a wait with its start day', () => {
+  const { cfg, path } = fixture();
+  using db = openDb(path);
+  cfg.initiatives = { plan: { title: 'Plan', client: 'acme', note: '01_Projects/plan.md' } };
+  const base = { client: 'acme', initiative: 'plan', origin: 'ai' as const };
+  const wait = api.createTicket(db, cfg, { ...base, title: 'Waiting on Rashid: SAP export', waiting: { who: 'Rashid', what: 'SAP export', since: '2026-10-28' } });
+  const proposal = api.createTicket(db, cfg, { ...base, title: 'Push repo' });
+  const answered = api.createTicket(db, cfg, { ...base, title: 'Waiting on Valerio: gaps', waiting: { who: 'Valerio', what: 'gaps', since: '2026-10-20' } });
+  api.waitAnswered(db, answered, 'Answered 22/10: yes', 'synthetic');
+  const fields = 'lifecycle,report,report_line,report_at,approved_at,title,closed_at,dismissed_by,prior';
+  const read = () => [wait, proposal, answered].map((id) => db.prepare(`SELECT ${fields} FROM ticket WHERE id=?`).get(id));
+  const before = read();
+  expect(api.refreshClose(db, wait, 'dismissed', 'Duplicate of #9: same export')).toBe(true);
+  expect(api.refreshClose(db, proposal, 'done', 'Done: pushed (2026-11-24 12:15)')).toBe(true);
+  expect(api.refreshClose(db, answered, 'dismissed', 'Obsolete: route changed')).toBe(true);
+  expect(api.refreshClose(db, answered, 'dismissed', 'Again')).toBe(false);
+  expect(db.prepare('SELECT lifecycle,dismissed_by,report_line FROM ticket WHERE id=?').get(wait)).toEqual({ lifecycle: 'dismissed', dismissed_by: 'overview_refresh', report_line: 'Duplicate of #9: same export' });
+  expect(db.prepare('SELECT lifecycle,dismissed_by FROM ticket WHERE id=?').get(proposal)).toEqual({ lifecycle: 'done', dismissed_by: 'overview_refresh' });
+  expect(db.prepare("SELECT actor,body FROM timeline WHERE ticket=? AND kind='status' ORDER BY id DESC").get(wait)).toEqual({ actor: 'overview', body: 'Duplicate of #9: same export' });
+  for (const id of [wait, proposal, answered]) {
+    expect(api.restorable(db.prepare('SELECT * FROM ticket WHERE id=?').get(id) as unknown as api.Ticket)).toBe(true);
+    api.restoreTicket(db, id);
+  }
+  expect(read()).toEqual(before);
+  expect(db.prepare("SELECT body FROM timeline WHERE ticket=? ORDER BY id DESC").get(wait)).toEqual({ body: 'Restored: closed by the Overview refresh' });
+});
+
+test('the Overview refresh closes only AI tickets without a chat, and one merged since is not restored', () => {
+  const { path } = fixture();
+  using db = openDb(path);
+  const chat = ticket(db, { client: 'acme', origin: 'ai', session_id: 'ses_synthetic' });
+  const hand = ticket(db, { client: 'acme' });
+  expect(api.refreshClose(db, chat, 'done', 'Done: x')).toBe(false);
+  expect(api.refreshClose(db, hand, 'done', 'Done: x')).toBe(false);
+  expect(db.prepare('SELECT lifecycle,prior FROM ticket WHERE id IN (?,?) ORDER BY id').all(chat, hand)).toEqual([{ lifecycle: 'proposed', prior: null }, { lifecycle: 'proposed', prior: null }]);
+  const ai = ticket(db, { client: 'acme', origin: 'ai' });
+  const target = ticket(db, { client: 'acme' });
+  expect(api.refreshClose(db, ai, 'dismissed', 'Obsolete: x')).toBe(true);
+  db.prepare('UPDATE ticket SET merged_into=? WHERE id=?').run(target, ai);
+  expect(() => api.restoreTicket(db, ai)).toThrow(api.TicketError);
+});

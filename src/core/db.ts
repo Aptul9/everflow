@@ -238,7 +238,8 @@ function refineBatch(db: DatabaseSync): void {
   // dismissed_by: 'overview_chat' when the client's Overview chat dismissed it, cleared when it is restored
   // asking: JSON {id, text} of what the ticket's chat waits on Antonio for (its question, a permission request, a page
   // waiting on his choice); the card sits in Needs you meanwhile
-  for (const column of ['cleared_at', 'chat_running_at', 'initiative', 'origin', 'why', 'dismissed_by', 'asking']) {
+  // prior: JSON of the state a ticket had before the Overview refresh closed it, written back on restore
+  for (const column of ['cleared_at', 'chat_running_at', 'initiative', 'origin', 'why', 'dismissed_by', 'asking', 'prior']) {
     if (!db.prepare('PRAGMA table_info(ticket)').all().some((row) => row.name === column)) {
       transaction(db, () => db.exec(`ALTER TABLE ticket ADD COLUMN ${column} TEXT`));
     }
