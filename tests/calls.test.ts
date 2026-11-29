@@ -231,7 +231,8 @@ test('a failed calendar read is reported as health and leaves the calls as they 
   expect(db.prepare("SELECT state FROM health WHERE dependency='jobs:calls'").get()).toEqual({ state: 'ok' });
   const state = readState(db, cfg, NOW);
   expect(state.calls_enabled).toBe(true);
-  expect(state.calls).toEqual([expect.objectContaining({ key: 'AAMk/1+=', title: 'Weekly sync', client: 'acme', state: 'scheduled', session_id: null })]);
+  expect(state.calls).toEqual([expect.objectContaining({ key: 'AAMk/1+=', title: 'Weekly sync', client: 'acme', state: 'scheduled', session_id: null,
+    prepare_at: '2026-11-30T14:30:00.000Z' })]);
   expect(state.models.call.model).toBe(state.models.chat.model);
   cfg.calls.enabled = false;
   expect(readState(db, cfg, NOW).calls).toEqual([]);

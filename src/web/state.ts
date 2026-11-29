@@ -175,7 +175,7 @@ export function readState(db: DatabaseSync, cfg: Config, at = new Date()): Overv
       raw: row.raw as string | null, parse_error: row.reason as string | null }));
   return { tickets_enabled: cfg.tickets.enabled === true, chats_enabled: cfg.chats.enabled === true, day, groups, initiatives, skipped, triaging, agents,
     models: { triage: modelChoice(db, cfg, 'triage'), chat: modelChoice(db, cfg, 'chat'), call: modelChoice(db, cfg, 'call'), options: readModelOptions(db), triage_routes: cfg.triage.providers },
-    calls_enabled: cfg.calls.enabled === true, calls: cfg.calls.enabled && hasCalls(db) ? callViews(db, at) : [], chat_project: basename(cfg.opencode.directory || ''),
+    calls_enabled: cfg.calls.enabled === true, calls: cfg.calls.enabled && hasCalls(db) ? callViews(db, at, cfg.calls.lead_minutes) : [], chat_project: basename(cfg.opencode.directory || ''),
     chat_projects: Object.fromEntries(Object.keys(cfg.clients).map((client) => [client, basename(chatDirectory(cfg, client))])), muted,
     ...(cfg.web.chat_origin ? { chat_origin: cfg.web.chat_origin } : {}),
     health: health(db, cfg), problems: { jobs, quarantine, triage }, feedback: feedback(db) };

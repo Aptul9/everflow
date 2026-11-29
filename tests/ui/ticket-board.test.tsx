@@ -3,7 +3,7 @@ import { utils as workbook, write as writeWorkbook } from 'xlsx';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { TicketBoard } from '../../src/components/tickets/ticket-board.tsx';
+import { TicketBoard, untilCall } from '../../src/components/tickets/ticket-board.tsx';
 import { muteMinutes } from '../../src/components/tickets/action-dialog.tsx';
 import { AT, card, uiDetail, uiState } from './fixtures.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -39,16 +39,24 @@ test('a long column shows eight cards, then more on demand and back to eight', a
 test('prepared calls list their state with Open in the app, and Retry on a failed one posts its key', async () => {
   fetcher.mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? Response.json({ call: 'AAMk/1+=' }) : new Response(null, { status: 304 }));
   const state = uiState();
-  const base = { end_at: '2026-11-06T11:00:00Z', client: 'acme', session_title: null, asking: null, error: null };
+  const base = { client: 'acme', session_title: null, asking: null, error: null };
   state.calls_enabled = true;
   state.calls = [
-    { ...base, key: 'AAMk/1+=', title: 'Weekly sync', start_at: '2026-11-06T10:00:00Z', state: 'failed', session_id: 'ses_9', session_title: '[Call] 06/11 11:00 Weekly sync', error: 'Rate limited' },
-    { ...base, key: 'later', title: 'Planning', start_at: '2026-11-06T15:00:00Z', state: 'scheduled', session_id: null },
+    { ...base, key: 'AAMk/1+=', title: 'Weekly sync', start_at: '2026-11-06T10:00:00Z', end_at: '2026-11-06T11:00:00Z', prepare_at: '2026-11-06T09:30:00Z', state: 'failed', session_id: 'ses_9', session_title: '[Call] 06/11 11:00 Weekly sync', error: 'Rate limited' },
+    { ...base, key: 'later', title: 'Planning', start_at: '2026-11-06T15:00:00Z', end_at: '2026-11-06T16:00:00Z', prepare_at: '2026-11-06T14:30:00Z', state: 'scheduled', session_id: null },
   ];
-  board(state);
+  render(<TicketBoard initialState={state} initialEtag={'"initial"'} token="per-start-token" initialNow={Date.parse('2026-11-06T08:00:00Z')} />);
   const section = screen.getByRole('region', { name: 'Prepared calls (2)' });
-  expect(section.textContent).toContain('Failed');
+  expect(section.textContent).toContain('Upcoming prepared calls');
+  // the next call sits on top with how long until it starts
+  const top = section.querySelector('[aria-current="true"]')!;
+  expect(top.textContent).toContain('in 2 h 0 min');
+  expect(top.textContent).toContain('Weekly sync');
+  expect(top.textContent).toContain('Failed');
   expect(section.textContent).toContain('Rate limited');
+  // a call whose chat is not created yet says when it will be
+  const local = new Date('2026-11-06T14:30:00Z');
+  expect(section.textContent).toContain(`Chat at ${String(local.getHours()).padStart(2, '0')}:${String(local.getMinutes()).padStart(2, '0')}`);
   expect(within(section).getByRole('link', { name: 'Open the chat of Weekly sync' }).getAttribute('href')).toBe('openchamber://session/ses_9');
   expect(within(section).queryByRole('link', { name: 'Open the chat of Planning' })).toBeNull();
   expect(within(section).queryByRole('button', { name: 'Retry Planning' })).toBeNull();
@@ -60,6 +68,15 @@ test('prepared calls list their state with Open in the app, and Retry on a faile
   cleanup();
   board(state);
   expect(screen.queryByRole('region', { name: /Prepared calls/ })).toBeNull();
+});
+
+test('time until a prepared call reads in days, hours or minutes, then now and over', () => {
+  const at = Date.parse('2026-11-28T21:00:00Z');
+  expect(untilCall('2026-11-30T11:00:00Z', '2026-11-30T12:00:00Z', at)).toBe('in 1 d 14 h');
+  expect(untilCall('2026-11-28T23:05:00Z', '2026-11-29T00:00:00Z', at)).toBe('in 2 h 5 min');
+  expect(untilCall('2026-11-28T21:12:00Z', '2026-11-28T22:00:00Z', at)).toBe('in 12 min');
+  expect(untilCall('2026-11-28T20:30:00Z', '2026-11-28T21:30:00Z', at)).toBe('now');
+  expect(untilCall('2026-11-28T19:00:00Z', '2026-11-28T20:00:00Z', at)).toBe('over');
 });
 
 test('a healthy Google Chat source shows no coverage warning: recent-topic reads are its normal state', () => {

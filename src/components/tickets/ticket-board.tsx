@@ -38,37 +38,59 @@ function MutedChats(props: { state: OverviewState; expired: boolean; pending: Re
 }
 
 const CALL_STATE: Record<PreparedCall['state'], [string, string]> = {
-  scheduled: ['Scheduled', 'text-muted-foreground'], preparing: ['Preparing', 'text-primary'], needs_you: ['Needs you', 'text-warning'],
-  ready: ['Ready', 'text-success'], failed: ['Failed', 'text-destructive'], cancelled: ['Cancelled', 'text-muted-foreground line-through'],
+  scheduled: ['Scheduled', 'bg-muted text-muted-foreground'], preparing: ['Preparing', 'bg-accent text-accent-foreground'],
+  needs_you: ['Needs you', 'bg-warning-soft text-warning'], ready: ['Ready', 'bg-success-soft text-success'],
+  failed: ['Failed', 'bg-destructive-soft text-destructive'], cancelled: ['Cancelled', 'bg-muted text-muted-foreground line-through'],
 };
 
-// Calls flagged with "Prepara call" in the OE Copilot calendar; flagging stays there
-function PreparedCalls(props: { state: OverviewState; expired: boolean; pending: ReadonlySet<string>; errors: Record<string, string>; post: Post }) {
+const clock = (value: string) => {
+  const date = new Date(value);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
+// How long until the call: "in 1 d 14 h", "in 2 h 5 min", "in 12 min", "now" once it started
+export function untilCall(start: string, end: string, now: number): string {
+  const left = Date.parse(start) - now;
+  if (left <= 0) return Date.parse(end) > now ? 'now' : 'over';
+  const minutes = Math.ceil(left / 60_000), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+  if (days) return `in ${days} d ${hours % 24} h`;
+  if (hours) return `in ${hours} h ${minutes % 60} min`;
+  return `in ${minutes} min`;
+}
+
+// Calls flagged with "Prepara call" in the OE Copilot calendar, the next one on top; flagging stays there
+function PreparedCalls(props: { state: OverviewState; now: number; expired: boolean; pending: ReadonlySet<string>; errors: Record<string, string>; post: Post }) {
   const { calls, chat_origin: origin } = props.state;
   if (!props.state.calls_enabled || !calls.length) return null;
-  return <section aria-label={`Prepared calls (${calls.length})`} className="rounded-lg border bg-card px-3 py-2.5 shadow-xs">
-    <h2 className="flex items-center gap-2 text-sm font-semibold"><PhoneCall aria-hidden="true" className="size-4 text-muted-foreground" />Prepared calls<span className="text-xs font-normal text-muted-foreground">{calls.length}</span></h2>
-    <ul className="mt-1.5 divide-y divide-border/60">
-      {calls.map((call) => {
-        const key = `call:${call.key}:retry`;
-        const [label, tone] = CALL_STATE[call.state];
-        const link = call.session_id && (origin ? `${origin}/?session=${encodeURIComponent(call.session_id)}` : `openchamber://session/${encodeURIComponent(call.session_id)}`);
-        return <li key={call.key} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-xs">
-          <span className="shrink-0 tabular-nums text-muted-foreground"><Time value={call.start_at} /></span>
-          <span className="min-w-0 truncate font-medium">{call.title}</span>
-          {call.client && <span className="shrink-0 text-muted-foreground">{call.client}</span>}
-          <span className={cn('ml-auto shrink-0 font-medium', tone)}>{label}</span>
-          {link && <Button asChild variant="outline" size="sm" className="h-8">
-            <a href={link} {...(origin ? { target: '_blank', rel: 'noopener' } : {})} aria-label={`Open the chat of ${call.title}`}><MessagesSquare aria-hidden="true" />Open</a>
-          </Button>}
-          {(call.state === 'failed' || call.error) && call.state !== 'cancelled' && <Button type="button" variant="outline" size="sm" className="h-8" aria-label={`Retry ${call.title}`}
-            disabled={props.expired || props.pending.has(key)} onClick={() => { void props.post(key, '/api/call/retry', { key: call.key }).catch(() => {}); }}>
-            <RefreshCw aria-hidden="true" />Retry</Button>}
-          {call.asking && <p className="w-full text-warning">{call.asking}</p>}
-          {call.error && <p className="w-full text-destructive">{call.error}</p>}
-          {props.errors[key] && <p role="alert" className="w-full text-destructive">{props.errors[key]}</p>}
-        </li>;
-      })}
+  const next = calls.find((call) => call.state !== 'cancelled' && Date.parse(call.end_at) > props.now);
+  const item = (call: PreparedCall, top: boolean) => {
+    const key = `call:${call.key}:retry`;
+    const [label, tone] = CALL_STATE[call.state];
+    const link = call.session_id && (origin ? `${origin}/?session=${encodeURIComponent(call.session_id)}` : `openchamber://session/${encodeURIComponent(call.session_id)}`);
+    const pill = call.state === 'scheduled' && !call.session_id ? `Chat at ${clock(call.prepare_at)}` : label;
+    return <li key={call.key} aria-current={top || undefined}
+      className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs', top ? 'my-1 rounded-md border border-primary/25 bg-card px-2.5 py-2' : 'py-1.5')}>
+      {top && <span className="shrink-0 font-semibold text-primary" suppressHydrationWarning>{untilCall(call.start_at, call.end_at, props.now)}</span>}
+      <span className="shrink-0 tabular-nums text-muted-foreground"><Time value={call.start_at} /></span>
+      <span className={cn('min-w-0 truncate', top ? 'text-sm font-semibold' : 'font-medium')}>{call.title}</span>
+      {call.client && <span className="shrink-0 text-muted-foreground">{call.client}</span>}
+      <span className={cn('ml-auto shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold', tone)}>{pill}</span>
+      {link && <Button asChild variant="outline" size="sm" className="h-8">
+        <a href={link} {...(origin ? { target: '_blank', rel: 'noopener' } : {})} aria-label={`Open the chat of ${call.title}`}><MessagesSquare aria-hidden="true" />Open</a>
+      </Button>}
+      {(call.state === 'failed' || call.error) && call.state !== 'cancelled' && <Button type="button" variant="outline" size="sm" className="h-8" aria-label={`Retry ${call.title}`}
+        disabled={props.expired || props.pending.has(key)} onClick={() => { void props.post(key, '/api/call/retry', { key: call.key }).catch(() => {}); }}>
+        <RefreshCw aria-hidden="true" />Retry</Button>}
+      {call.asking && <p className="w-full text-warning">{call.asking}</p>}
+      {call.error && <p className="w-full text-destructive">{call.error}</p>}
+      {props.errors[key] && <p role="alert" className="w-full text-destructive">{props.errors[key]}</p>}
+    </li>;
+  };
+  return <section aria-label={`Prepared calls (${calls.length})`} className="rounded-lg border border-l-4 border-primary/25 border-l-primary bg-accent px-3 py-2.5 shadow-xs">
+    <h2 className="flex items-center gap-2 text-sm font-semibold text-accent-foreground"><PhoneCall aria-hidden="true" className="size-4" />Upcoming prepared calls<span className="text-xs font-normal">{calls.length}</span></h2>
+    <ul className="mt-1 divide-y divide-primary/10">
+      {next && item(next, true)}
+      {calls.filter((call) => call !== next).map((call) => item(call, false))}
     </ul>
   </section>;
 }
@@ -159,7 +181,7 @@ export function TicketBoard(props: { initialState: OverviewState; initialEtag: s
       <Pipeline state={state} expired={expired} pending={pending} errors={errors} post={post} />
       <Problems state={state} expired={expired} pending={pending} errors={errors} post={post} />
       <MutedChats state={state} expired={expired} pending={pending} errors={errors} post={post} />
-      <PreparedCalls state={state} expired={expired} pending={pending} errors={errors} post={post} />
+      <PreparedCalls state={state} now={board.now} expired={expired} pending={pending} errors={errors} post={post} />
 
       <TicketColumns id="tickets" board={board} title="Board" columns={columns} query={query}
         summary={(shown) => needle ? `${shown} matching "${needle}"` : `${tickets.length} tickets today, ${state.skipped.length} skipped batches`} />

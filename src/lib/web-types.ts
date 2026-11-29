@@ -144,6 +144,8 @@ export interface PreparedCall {
   title: string;
   start_at: string;
   end_at: string;
+  // when the chat is created and its preparation turn starts
+  prepare_at: string;
   client: string | null;
   state: 'scheduled' | 'preparing' | 'needs_you' | 'ready' | 'failed' | 'cancelled';
   session_id: string | null;
