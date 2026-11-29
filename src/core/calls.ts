@@ -243,17 +243,19 @@ export async function callPass(db: DatabaseSync, cfg: Config, deps: CallPassDeps
   await prepareCalls(db, cfg, deps);
 }
 
+// prepare_at: when the chat is created and its preparation turn starts (start minus lead_minutes)
 export interface CallView {
-  key: string; title: string; start_at: string; end_at: string; client: string | null; state: CallState;
+  key: string; title: string; start_at: string; end_at: string; prepare_at: string; client: string | null; state: CallState;
   session_id: string | null; session_title: string | null; asking: string | null; error: string | null;
 }
 
 // The page's Calls section: calls not over yet, and those of today, by start
-export function callViews(db: DatabaseSync, now = new Date()): CallView[] {
+export function callViews(db: DatabaseSync, now = new Date(), leadMinutes = 30): CallView[] {
   const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
   return (db.prepare('SELECT * FROM call_prep WHERE end_at>=? ORDER BY start_at,key').all(midnight.toISOString()) as unknown as CallRow[]).map((row) => {
     const call = JSON.parse(row.event) as FlaggedCall;
-    return { key: row.key, title: call.title, start_at: row.start_at, end_at: row.end_at, client: row.client, state: row.state,
+    return { key: row.key, title: call.title, start_at: row.start_at, end_at: row.end_at,
+      prepare_at: new Date(Date.parse(row.start_at) - leadMinutes * 60_000).toISOString(), client: row.client, state: row.state,
       session_id: row.session_id, session_title: row.title,
       asking: row.asking ? String((JSON.parse(row.asking) as { text?: unknown }).text ?? '') : null, error: row.error };
   });
