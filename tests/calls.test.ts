@@ -205,6 +205,22 @@ test('a failed preparation shows as failed; Retry runs a new turn in the same ch
   expect(() => retryCall(db, 'AAMk/1+=')).toThrow('Only a failed call');
 });
 
+test('a call that ended leaves the page and its chat is no longer followed, whatever its state', async () => {
+  const { path, cfg } = fixture();
+  await using peer = await scriptedPeer();
+  cfg.opencode.url = peer.url;
+  using db = openDb(path);
+  prepareStart(db);
+  syncCalls(db, cfg, read(call()), NOW);
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: NOW });
+  expect(row(db).state).toBe('preparing');
+  expect(callViews(db, NOW).map((view) => view.key)).toEqual(['AAMk/1+=']);
+  const ended = new Date('2026-11-30T10:00:00Z'), requests = peer.calls.length;
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: ended });
+  expect(peer.calls).toHaveLength(requests);
+  expect(callViews(db, ended)).toEqual([]);
+});
+
 test('OpenChamber down at the due time: the call keeps its state with the error and is created at a later pass', async () => {
   const { path, cfg } = fixture();
   await using peer = await scriptedPeer();

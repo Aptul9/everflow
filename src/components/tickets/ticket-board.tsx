@@ -60,9 +60,10 @@ export function untilCall(start: string, end: string, now: number): string {
 
 // Calls flagged with "Prepara call" in the OE Copilot calendar, the next one on top; flagging stays there
 function PreparedCalls(props: { state: OverviewState; now: number; expired: boolean; pending: ReadonlySet<string>; errors: Record<string, string>; post: Post }) {
-  const { calls, chat_origin: origin } = props.state;
+  const { chat_origin: origin } = props.state;
+  const calls = props.state.calls.filter((call) => Date.parse(call.end_at) > props.now);
   if (!props.state.calls_enabled || !calls.length) return null;
-  const next = calls.find((call) => call.state !== 'cancelled' && Date.parse(call.end_at) > props.now);
+  const next = calls.find((call) => call.state !== 'cancelled');
   const item = (call: PreparedCall, top: boolean) => {
     const key = `call:${call.key}:retry`;
     const [label, tone] = CALL_STATE[call.state];
