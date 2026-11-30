@@ -64,6 +64,12 @@ test('prepared calls list their state with Open in the app, and Retry on a faile
   const post = fetcher.mock.calls.find(([, init]) => init?.method === 'POST')!;
   expect(String(post[0])).toBe('/api/call/retry');
   expect(JSON.parse(String(post[1]!.body))).toEqual({ key: 'AAMk/1+=' });
+  // a call that ended leaves the list, failed or not
+  cleanup();
+  render(<TicketBoard initialState={state} initialEtag={'"initial"'} token="per-start-token" initialNow={Date.parse('2026-11-06T11:30:00Z')} />);
+  const after = screen.getByRole('region', { name: 'Prepared calls (1)' });
+  expect(after.textContent).not.toContain('Weekly sync');
+  expect(after.querySelector('[aria-current="true"]')!.textContent).toContain('Planning');
   state.calls_enabled = false;
   cleanup();
   board(state);

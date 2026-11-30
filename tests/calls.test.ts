@@ -195,14 +195,57 @@ test('a failed preparation shows as failed; Retry runs a new turn in the same ch
   peer.finish('ses_1', first, '', 'failed', { type: 'provider.rate-limit', message: 'Rate limited' });
   await prepareCalls(db, cfg, options);
   expect(row(db)).toMatchObject({ state: 'failed', error: 'Rate limited' });
-  expect(() => retryCall(db, 'missing')).toThrow('No such call');
-  expect(retryCall(db, 'AAMk/1+=')).toBe('AAMk/1+=');
+  expect(() => retryCall(db, 'missing', NOW)).toThrow('No such call');
+  expect(() => retryCall(db, 'AAMk/1+=', new Date('2026-11-30T10:00:00Z'))).toThrow('The call is over');
+  expect(retryCall(db, 'AAMk/1+=', NOW)).toBe('AAMk/1+=');
   expect(row(db)).toMatchObject({ state: 'preparing', error: null });
   expect(row(db).prompt_id).not.toBe(first);
   await prepareCalls(db, cfg, options);
   expect(peer.calls.filter((item) => item.url.pathname === '/api/session/ses_1/prompt').map((item) => item.body.id)).toEqual([first, row(db).prompt_id]);
   expect(peer.sessions.size).toBe(1);
-  expect(() => retryCall(db, 'AAMk/1+=')).toThrow('Only a failed call');
+  expect(() => retryCall(db, 'AAMk/1+=', NOW)).toThrow('Only a failed call');
+});
+
+test('a chat deleted before the call ends fails the call; Retry opens a new chat with the brief', async () => {
+  const { path, cfg } = fixture();
+  await using peer = await scriptedPeer();
+  cfg.opencode.url = peer.url;
+  using db = openDb(path);
+  prepareStart(db);
+  syncCalls(db, cfg, read(call()), NOW);
+  const options = { peer: () => connect(cfg), now: NOW };
+  await prepareCalls(db, cfg, options);
+  expect(row(db)).toMatchObject({ state: 'preparing', session_id: 'ses_1' });
+  peer.sessions.delete('ses_1');
+  await prepareCalls(db, cfg, options);
+  expect(row(db)).toMatchObject({ state: 'failed', session_id: null, prompt_id: null, error: 'The chat was deleted; Retry opens a new one' });
+  // failed without a chat: nothing to follow until Retry
+  const requests = peer.calls.length;
+  await prepareCalls(db, cfg, options);
+  expect(peer.calls).toHaveLength(requests);
+  retryCall(db, 'AAMk/1+=', NOW);
+  expect(row(db)).toMatchObject({ state: 'preparing', session_id: null, error: null });
+  await prepareCalls(db, cfg, options);
+  expect(peer.calls.filter((item) => item.method === 'POST' && item.url.pathname === '/api/session')).toHaveLength(2);
+  expect(row(db)).toMatchObject({ state: 'preparing', error: null });
+  const prompts = peer.calls.filter((item) => item.url.pathname === `/api/session/${row(db).session_id}/prompt`);
+  expect(prompts.at(-1)!.body).toMatchObject({ id: row(db).prompt_id, text: callBrief(cfg, call(), 'acme') });
+});
+
+test('a call that ended leaves the page and its chat is no longer followed, whatever its state', async () => {
+  const { path, cfg } = fixture();
+  await using peer = await scriptedPeer();
+  cfg.opencode.url = peer.url;
+  using db = openDb(path);
+  prepareStart(db);
+  syncCalls(db, cfg, read(call()), NOW);
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: NOW });
+  expect(row(db).state).toBe('preparing');
+  expect(callViews(db, NOW).map((view) => view.key)).toEqual(['AAMk/1+=']);
+  const ended = new Date('2026-11-30T10:00:00Z'), requests = peer.calls.length;
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: ended });
+  expect(peer.calls).toHaveLength(requests);
+  expect(callViews(db, ended)).toEqual([]);
 });
 
 test('OpenChamber down at the due time: the call keeps its state with the error and is created at a later pass', async () => {
