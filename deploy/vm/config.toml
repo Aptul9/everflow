@@ -13,7 +13,7 @@ path = "everflow.db"
 
 [vault]
 path = "/home/aptul4ever/Vault"
-guide = "PARA layout. 01_Projects/<slug>.md is one page per project or client engagement with Status, Log, Blockers and Traps; slugs are kebab-case and usually start with the client (tesco-..., bip-..., npo); some clients have a subfolder (01_Projects/roar/, 01_Projects/serco/). 01_Projects/Board.md is the task board. 02_Areas/<client>/ holds ongoing client know-how (bip, npo, tesco, msc, roar, serco, notarify, avvale, vection, tecnomat, bbva, q8) and 02_Areas/Decisions/YYYY-MM-DD-<slug>.md holds decisions. 03_Resources is reference material, 04_Archive closed work, 05_Daily/YYYY-MM-DD.md daily activity, 99_Inbox unfiled captures. Search client names, email domains, people, system names and ticket keys; one or two words per query work best. Prefer 01_Projects and 02_Areas notes for kb_notes."
+guide = "PARA layout. 01_Projects/<slug>.md is one page per project or client engagement with Status, Log, Blockers and Traps; slugs are kebab-case and usually start with the client (tesco-..., bip-..., npo); some clients have a subfolder (01_Projects/roar/, 01_Projects/serco/, 01_Projects/gpi/). 01_Projects/Board.md is the task board. 02_Areas/<client>/ holds ongoing client know-how (bip, npo, tesco, msc, roar, serco, notarify, avvale, vection, tecnomat, bbva, q8) and 02_Areas/Decisions/YYYY-MM-DD-<slug>.md holds decisions. 03_Resources is reference material, 04_Archive closed work, 05_Daily/YYYY-MM-DD.md daily activity, 99_Inbox unfiled captures. Search client names, email domains, people, system names and ticket keys; one or two words per query work best. Prefer 01_Projects and 02_Areas notes for kb_notes."
 
 [opencode]
 # The OpenChamber web server of aptul4ever (openchamber.service); OPENCHAMBER_UI_PASSWORD comes from its service.env
@@ -55,8 +55,13 @@ enabled = false
 [sources.teams]
 enabled = false
 
+# GPI: Google Chat of the personal account only (second account in the browser, imported into the OE agent with authuser 1); its Gmail stays out
 [sources.gchat]
-enabled = false
+enabled = true
+oe = true
+poll_seconds = 60
+account = "a.maritato99@gmail.com"
+self_id = "106667757313110503323"
 
 [sources.gmail]
 enabled = false
@@ -90,6 +95,12 @@ directory = "/home/aptul4ever/everflow-chats/notarify"
 domains = ["nposervices.com", "iveco.com"]
 keywords = ["npo", "iveco"]
 directory = "/home/aptul4ever/everflow-chats/npo"
+
+[clients.gpi]
+accounts = ["a.maritato99@gmail.com"]
+domains = ["gpi.it"]
+keywords = ["gpi", "hma"]
+directory = "/home/aptul4ever/everflow-chats/gpi"
 
 # Overview page: initiatives summed up from their vault note only when Refresh is pressed, one client at a time.
 # Only listed initiatives run; client also picks the Everflow tickets offered next to the note.
