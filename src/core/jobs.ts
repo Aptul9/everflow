@@ -280,6 +280,9 @@ function errorMessage(error: unknown, nodes = records(error)): string {
   }
 }
 
+// OpenCode answered 404 on the session itself: the chat was deleted
+export const sessionGone = (error: unknown) => records(error).some((node) => node.resource === 'session' || node.type === 'session.not-found');
+
 export function classify(error: unknown): Failure {
   const nodes = records(error);
   const freshSignIn = nodes.some((node) => node.fresh_sign_in === true || node.auth_refreshed === true);

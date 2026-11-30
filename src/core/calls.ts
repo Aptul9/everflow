@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
-import { healthError, healthOk } from './jobs.ts';
+import { healthError, healthOk, sessionGone } from './jobs.ts';
 import type { Peer } from './opencode.ts';
 import { modelChoice } from './settings.ts';
 import { utc } from './time.ts';
@@ -165,12 +165,13 @@ export function syncCalls(db: DatabaseSync, cfg: Config, read: CallsRead, from: 
 export interface CallPassOptions { peer: () => Peer; signal?: AbortSignal; now?: Date }
 
 // Creates the chat of every call due within lead_minutes and runs its preparation turn, follows the turns under way,
-// and renames a chat whose call moved. A call that ended is no longer followed. One failing call does not hold the others.
+// and renames a chat whose call moved. A call that ended is no longer followed. A deleted chat fails the call, and Retry
+// (preparing without a chat) opens a new one. One failing call does not hold the others.
 export async function prepareCalls(db: DatabaseSync, cfg: Config, options: CallPassOptions): Promise<void> {
   const now = options.now ?? new Date(), at = utc(now.toISOString());
   const due = new Date(now.getTime() + cfg.calls.lead_minutes * 60_000).toISOString();
   const rows = db.prepare(`SELECT * FROM call_prep WHERE (state='scheduled' AND session_id IS NULL AND start_at>? AND start_at<=?)
-    OR (session_id IS NOT NULL AND state<>'cancelled' AND end_at>?)`).all(now.toISOString(), due, now.toISOString()) as unknown as CallRow[];
+    OR (state<>'cancelled' AND end_at>? AND (session_id IS NOT NULL OR state='preparing'))`).all(now.toISOString(), due, now.toISOString()) as unknown as CallRow[];
   if (!rows.length) return;
   const peer = options.peer();
   for (const row of rows) {
@@ -208,17 +209,22 @@ export async function prepareCalls(db: DatabaseSync, cfg: Config, options: CallP
       }
     } catch (error) {
       if (options.signal?.aborted) return;
-      set(db, row.key, { error: message(error) }, at);
+      if (row.session_id && sessionGone(error)) {
+        set(db, row.key, { state: 'failed', session_id: null, prompt_id: null, asking: null, error: 'The chat was deleted; Retry opens a new one' }, at);
+      } else set(db, row.key, { error: message(error) }, at);
     }
   }
 }
 
-// Retry on the page: a failed preparation runs again in its chat with a new turn; one never created starts over
-export function retryCall(db: DatabaseSync, key: string, at = utc()): string {
+// Retry on the page: a failed preparation runs again in its chat with a new turn, or in a new chat when it was deleted;
+// one never created starts over. A call that ended is not retried.
+export function retryCall(db: DatabaseSync, key: string, now = new Date()): string {
   const row = db.prepare('SELECT * FROM call_prep WHERE key=?').get(key) as unknown as CallRow | undefined;
   if (!row) throw failure(404, 'call.not-found', 'No such call');
+  if (Date.parse(row.end_at) <= now.getTime()) throw failure(409, 'call.over', 'The call is over');
   if (row.state !== 'failed' && !row.error) throw failure(409, 'call.conflict', 'Only a failed call can be retried');
-  if (row.session_id && row.state === 'failed') set(db, key, { state: 'preparing', prompt_id: `msg_${randomUUID().replaceAll('-', '')}`, error: null }, at);
+  const at = utc(now.toISOString());
+  if (row.state === 'failed') set(db, key, { state: 'preparing', prompt_id: row.session_id ? `msg_${randomUUID().replaceAll('-', '')}` : null, error: null }, at);
   else set(db, key, { error: null }, at);
   return key;
 }
