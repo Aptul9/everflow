@@ -136,11 +136,13 @@ function set(db: DatabaseSync, key: string, fields: Partial<Omit<CallRow, 'key'>
 }
 
 // The flagged calls as the calendar has them now: new ones scheduled, moved ones with their new time, unflagged or gone
-// ones cancelled. Rows of calls already over are left as they are.
+// ones cancelled. A call already over is deleted, and not added again while the gateway still lists it.
 export function syncCalls(db: DatabaseSync, cfg: Config, read: CallsRead, from: Date, at = utc()): void {
   transaction(db, () => {
+    db.prepare('DELETE FROM call_prep WHERE end_at<=?').run(from.toISOString());
     const seen = new Set<string>();
     for (const call of read.chiamate) {
+      if (Date.parse(call.fine_utc) <= from.getTime()) continue;
       seen.add(call.chiave);
       const row = db.prepare('SELECT * FROM call_prep WHERE key=?').get(call.chiave) as unknown as CallRow | undefined;
       const fields = { event: JSON.stringify(call), client: callClient(cfg, call), start_at: call.inizio_utc, end_at: call.fine_utc, flagged: 1 };
