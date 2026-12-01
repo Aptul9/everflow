@@ -248,6 +248,18 @@ test('a call that ended leaves the page and its chat is no longer followed, what
   expect(callViews(db, ended)).toEqual([]);
 });
 
+test('the next calendar read deletes a call that ended and does not add it back', () => {
+  const { path, cfg } = fixture();
+  using db = openDb(path);
+  syncCalls(db, cfg, read(call()), NOW);
+  const ended = new Date('2026-11-30T10:00:00Z');
+  syncCalls(db, cfg, read(call()), ended);
+  expect(row(db)).toBeUndefined();
+  syncCalls(db, cfg, read(call(), call({ chiave: 'next', id: 'next', inizio_utc: '2026-11-30T11:00:00.000Z', fine_utc: '2026-11-30T12:00:00.000Z' })), ended);
+  expect(row(db)).toBeUndefined();
+  expect(row(db, 'next')).toMatchObject({ state: 'scheduled' });
+});
+
 test('OpenChamber down at the due time: the call keeps its state with the error and is created at a later pass', async () => {
   const { path, cfg } = fixture();
   await using peer = await scriptedPeer();
