@@ -573,6 +573,39 @@ test('collector closes a turn that a later chat input took over before it went i
   expect(peer.calls.filter((call) => call.url.pathname.endsWith('/prompt'))).toHaveLength(2);
 });
 
+test('a forward still queued in a busy chat is withdrawn once Antonio answers its conversation, without a recovery', async () => {
+  const f = await admittedFixture();
+  await using peer = f.peer;
+  using db = f.db;
+  const session = String(f.turn.session_id);
+  peer.finish(session, String(f.turn.prompt_id), 'STATUS: waiting_them | Waiting', 'succeeded', undefined, PEER_AT + 1000);
+  await chat.collect(f.cfg, db, claimed(db, f.cfg));
+  const reply = (id: string, sent_at: string) => ingest(db, { source: 'outlook', account: 'synthetic@example.invalid', conversation_id: 'teams-chat',
+    message_id: id, sender_is_me: true, sender: 'synthetic@example.invalid', sender_name: 'Antonio', sent_at, text: 'si, sulla vm del pid',
+    attachments: [], ref: { entry_id: `synthetic-${id}` } });
+  const incoming = addBatch(db, f.ticket, { conversation: 'teams-chat', text: 'dici sulla vm?' });
+  reply('own-before', '2026-11-05T23:45:00Z');
+  jobs.enqueue(db, 'forward', 'queued-forward', { batch_ids: [incoming] }, f.ticket);
+  await chat.forward(f.cfg, db, claimed(db, f.cfg));
+  const forward = db.prepare("SELECT * FROM turn WHERE kind='forward'").get()!;
+  expect(peer.admissions.has(String(forward.prompt_id))).toBe(true);
+  const job = claimed(db, f.cfg);
+  await chat.collect(f.cfg, db, job);
+  expect(row(db, 'job', job.id).state).toBe('queued');
+  expect(row(db, 'turn', Number(forward.id)).state).toBe('admitted');
+  reply('own-after', '2026-11-05T23:55:00Z');
+  vi.setSystemTime(new Date('2026-11-06T00:05:00Z'));
+  await chat.collect(f.cfg, db, claimed(db, f.cfg));
+  expect(row(db, 'job', job.id).state).toBe('done');
+  expect(row(db, 'turn', Number(forward.id))).toMatchObject({ state: 'cancelled' });
+  expect(row(db, 'batch', incoming)).toMatchObject({ state: 'done', outcome: 'forwarded' });
+  expect(peer.admissions.has(String(forward.prompt_id))).toBe(false);
+  expect(peer.calls.filter((call) => call.method === 'DELETE')).toHaveLength(1);
+  expect(db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(`withdrawn:turn:${forward.id}`)).toBeTruthy();
+  expect(db.prepare("SELECT COUNT(*) AS n FROM turn WHERE kind='recovery'").get()!.n).toBe(0);
+  expect(peer.calls.filter((call) => call.url.pathname.endsWith('/prompt'))).toHaveLength(2);
+});
+
 test('same-millisecond newer direct completion replaces report by identity without fabricating poll-time activity', async () => {
   const f = await admittedFixture();
   await using peer = f.peer;
