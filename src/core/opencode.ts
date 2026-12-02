@@ -302,6 +302,8 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
       return admitted.id;
     },
     inbox: (session: string, signal?: AbortSignal) => client.session.inbox.list({ sessionID: session }, request(signal)),
+    // Drops an input still waiting in the inbox; one the session already took stays in its history
+    cancelInput: (session: string, id: string, signal?: AbortSignal) => client.session.inbox.cancel({ sessionID: session, inboxID: id }, request(signal)),
     async turnDetail(session: string, prompt: string, signal?: AbortSignal): Promise<TurnDetail> {
       const detail = interval(await history(session, signal), prompt);
       if (detail) return detail;

@@ -609,6 +609,14 @@ ${quoteMessages(db, own.messages)}`;
   }, now);
 }
 
+// A forward or recovery whose every batch has a later message of Antonio's in its conversation; an input carrying his note is kept
+function answered(db: DatabaseSync, turn: Turn): boolean {
+  if (turn.kind !== 'forward' && turn.kind !== 'recovery' || !turn.batch_ids.length) return false;
+  if (db.prepare("SELECT 1 FROM job WHERE turn_id IN (?,?) AND json_type(payload,'$.note')='text'").get(turn.id, turn.input_turn ?? turn.id)) return false;
+  return turn.batch_ids.every((batch) => !!db.prepare(`SELECT 1 FROM batch b WHERE b.id=? AND EXISTS (SELECT 1 FROM message m
+    WHERE m.conversation=b.conversation AND m.sender_is_me=1 AND m.sent_at>(SELECT MAX(sent_at) FROM message WHERE batch=b.id))`).get(batch));
+}
+
 export async function collect(cfg: Config, db: DatabaseSync, job: Job, options: ChatOptions = {}): Promise<void> {
   if (job.kind !== 'collect') throw new TypeError('collect requires a collect job');
   const now = clock(options);
@@ -624,6 +632,22 @@ export async function collect(cfg: Config, db: DatabaseSync, job: Job, options: 
     }
     const peer = options.peer ?? connect(cfg);
     let result: Completion = await peer.turnDetail(turn.session_id, turn.prompt_id, options.signal);
+    // Antonio answered while the input waited in the chat's queue: it is withdrawn before the chat reads it. Taken by the chat
+    // meanwhile, it is collected as usual
+    if (result.state === 'waiting' && answered(db, turn)) {
+      await peer.cancelInput(turn.session_id, turn.prompt_id, options.signal).catch(() => undefined);
+      result = await peer.turnDetail(turn.session_id, turn.prompt_id, options.signal);
+      if (result.state === 'absent') {
+        complete(db, job, () => {
+          db.prepare("UPDATE turn SET state='cancelled',completed_at=?,reserved_at=NULL WHERE id=?").run(now(), turn.id);
+          for (const batch of turn.batch_ids) db.prepare("UPDATE batch SET state='done',outcome='forwarded',done_at=? WHERE id=?").run(now(), batch);
+          tailJob(cfg, db, job, owner.id, now);
+          timeline(db, turn.ticket, now(), 'chat', `Input ${turn.prompt_id} withdrawn: Antonio answered before the chat read it`, `withdrawn:turn:${turn.id}`);
+        }, now);
+        syncNow(db, turn.ticket, now());
+        return;
+      }
+    }
     if (result.state === 'waiting' || result.state === 'running') {
       // A chat waiting on Antonio's answer gives its slot back until it runs again
       const payload = currentJob(db, job).payload;

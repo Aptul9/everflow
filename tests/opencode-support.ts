@@ -110,6 +110,12 @@ export async function scriptedPeer() {
         json(response, { data: { id, sessionID: session.id, time: { created: Date.now() }, type: 'synthetic', payload: { text: String(call.body.text) }, delivery: 'queue' } }); return;
       }
       if (suffix === '/form' && call.method === 'GET') { json(response, { data: forms.get(session.id) ?? [] }); return; }
+      if (suffix?.startsWith('/inbox/') && call.method === 'DELETE') {
+        const input = admissions.get(decodeURIComponent(suffix.slice('/inbox/'.length)));
+        if (!input || input.sessionID !== session.id) { json(response, { _tag: 'NotFoundError' }, 404); return; }
+        admissions.delete(input.id);
+        response.writeHead(204); response.end(); return;
+      }
       if (suffix === '/inbox') {
         json(response, { data: [...admissions.values()].filter((input) => input.sessionID === session.id) }, state.inboxStatus); return;
       }
