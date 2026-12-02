@@ -827,3 +827,44 @@ test('I2 unknown thrown values remain classified ticket failures without healing
   expect(row(db, 'ticket', healthy).report).toBe('needs_you');
   expect(db.prepare('SELECT state FROM health WHERE dependency=?').get(`jobs:sync:ticket:${failed}`)!.state).toBe('retrying');
 });
+
+test.each(['sync', 'archive'] as const)('a ticket whose chat was deleted in OpenChamber lets it go on %s, and its next input opens a new chat with the whole brief', async (kind) => {
+  const f = await admittedFixture();
+  await using peer = f.peer;
+  using db = f.db;
+  const session = String(f.turn.session_id);
+  peer.finish(session, String(f.turn.prompt_id), 'STATUS: waiting_them | Waiting', 'succeeded', undefined, PEER_AT + 1000);
+  await chat.collect(f.cfg, db, claimed(db, f.cfg));
+  peer.sessions.delete(session);
+  // the scripted peer numbers sessions by count: another one keeps the next id from reusing the deleted one
+  peer.sessions.set('ses_other', remoteSession('ses_other', f.cfg.opencode.directory));
+  const id = jobs.enqueue(db, kind, `${kind}:gone`, {}, f.ticket);
+  await chat[kind](f.cfg, db, claimed(db, f.cfg));
+  expect(row(db, 'job', id)).toMatchObject({ state: 'done', failures: 0 });
+  expect(row(db, 'ticket', f.ticket)).toMatchObject({ session_id: null, lifecycle: 'active', report: 'waiting_them' });
+  expect(db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(`chat-gone:${session}`)).toBeTruthy();
+  jobs.enqueue(db, 'forward', 'after-gone', { batch_ids: [addBatch(db, f.ticket, { text: 'Salvatore: lo registrate voi' })] }, f.ticket);
+  await chat.forward(f.cfg, db, claimed(db, f.cfg));
+  const reborn = String(row(db, 'ticket', f.ticket).session_id);
+  expect(reborn).not.toBe(session);
+  expect(peer.sessions.has(reborn)).toBe(true);
+  const text = String(peer.calls.filter((call) => call.url.pathname.endsWith('/prompt')).at(-1)!.body.text);
+  for (const exact of ['Everflow is in trial', 'Salvatore: lo registrate voi', 'End every turn with STATUS:']) expect(text).toContain(exact);
+  expect(text).not.toContain(`New input for ticket #${f.ticket}`);
+});
+
+test('global sync lets a deleted chat go without counting a ticket failure', async () => {
+  const f = await admittedFixture();
+  await using peer = f.peer;
+  using db = f.db;
+  const session = String(f.turn.session_id);
+  peer.finish(session, String(f.turn.prompt_id), 'STATUS: waiting_them | Waiting', 'succeeded', undefined, PEER_AT + 1000);
+  await chat.collect(f.cfg, db, claimed(db, f.cfg));
+  peer.sessions.delete(session);
+  const id = jobs.enqueue(db, 'sync', 'sync:global-gone', {});
+  await chat.sync(f.cfg, db, claimed(db, f.cfg));
+  expect(row(db, 'job', id)).toMatchObject({ state: 'queued', failures: 0 });
+  expect(JSON.parse(String(row(db, 'job', id).payload)).sync_errors ?? {}).toEqual({});
+  expect(row(db, 'ticket', f.ticket).session_id).toBeNull();
+  expect(db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(`chat-gone:${session}`)).toBeTruthy();
+});
