@@ -141,8 +141,7 @@ test('a due call gets one chat in its client folder on the call model, its brief
   saveSetting(db, 'call.model', 'meridian-auto/claude-opus-5-5');
   saveSetting(db, 'call.effort', 'high');
   const later = call({ chiave: 'later', id: 'later', inizio_utc: '2026-11-30T12:00:00.000Z', fine_utc: '2026-11-30T13:00:00.000Z' });
-  const started = call({ chiave: 'started', id: 'started', inizio_utc: '2026-11-30T08:50:00.000Z', fine_utc: '2026-11-30T09:30:00.000Z' });
-  syncCalls(db, cfg, read(call(), later, started), NOW);
+  syncCalls(db, cfg, read(call(), later), NOW);
   const options = { peer: () => connect(cfg), now: NOW };
   await prepareCalls(db, cfg, options);
   expect(peer.calls.filter((item) => item.method === 'POST' && item.url.pathname === '/api/session')).toHaveLength(1);
@@ -155,7 +154,6 @@ test('a due call gets one chat in its client folder on the call model, its brief
   expect(String(prompt.body.text)).toBe(callBrief(cfg, call(), 'acme'));
   expect(row(db)).toMatchObject({ state: 'preparing', session_id: 'ses_1', prompt_id: prompt.body.id, error: null });
   expect(row(db, 'later').session_id).toBeNull();
-  expect(row(db, 'started').session_id).toBeNull();
 
   // Running: no second prompt, no second chat
   peer.deliver('ses_1', String(prompt.body.id));
@@ -175,10 +173,33 @@ test('a due call gets one chat in its client folder on the call model, its brief
   expect(row(db)).toMatchObject({ state: 'ready', asking: null });
 
   // The call moves: same chat, new title
-  syncCalls(db, cfg, read(call({ inizio_utc: '2026-11-30T09:40:00.000Z', fine_utc: '2026-11-30T10:20:00.000Z' }), later, started), NOW);
+  syncCalls(db, cfg, read(call({ inizio_utc: '2026-11-30T09:40:00.000Z', fine_utc: '2026-11-30T10:20:00.000Z' }), later), NOW);
   await prepareCalls(db, cfg, options);
   expect(peer.sessions.get('ses_1')!.title).toBe(callTitle(call({ inizio_utc: '2026-11-30T09:40:00.000Z' })));
   expect(row(db)).toMatchObject({ state: 'ready', title: callTitle(call({ inizio_utc: '2026-11-30T09:40:00.000Z' })) });
+  expect(peer.sessions.size).toBe(1);
+});
+
+test('a call flagged, or back from cancelled, after its start still gets its chat until it ends', async () => {
+  const { path, cfg } = fixture();
+  await using peer = await scriptedPeer();
+  cfg.opencode.url = peer.url;
+  using db = openDb(path);
+  prepareStart(db);
+  const started = call({ inizio_utc: '2026-11-30T08:50:00.000Z', fine_utc: '2026-11-30T09:30:00.000Z' });
+  syncCalls(db, cfg, read(started), NOW);
+  syncCalls(db, cfg, read(call({ ...started, sparita: true })), NOW);
+  expect(row(db).state).toBe('cancelled');
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: NOW });
+  expect(peer.sessions.size).toBe(0);
+  syncCalls(db, cfg, read(started), NOW);
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: NOW });
+  expect(row(db)).toMatchObject({ state: 'preparing', session_id: 'ses_1', error: null });
+  expect(peer.sessions.get('ses_1')!.title).toBe(callTitle(started));
+  // one that ended gets none
+  syncCalls(db, cfg, read(started, call({ chiave: 'over', id: 'over', inizio_utc: '2026-11-30T08:00:00.000Z', fine_utc: '2026-11-30T09:10:00.000Z' })), NOW);
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: new Date('2026-11-30T09:10:00Z') });
+  expect(row(db, 'over').session_id).toBeNull();
   expect(peer.sessions.size).toBe(1);
 });
 

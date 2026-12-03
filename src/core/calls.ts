@@ -167,12 +167,13 @@ export function syncCalls(db: DatabaseSync, cfg: Config, read: CallsRead, from: 
 export interface CallPassOptions { peer: () => Peer; signal?: AbortSignal; now?: Date }
 
 // Creates the chat of every call due within lead_minutes and runs its preparation turn, follows the turns under way,
-// and renames a chat whose call moved. A call that ended is no longer followed. A deleted chat fails the call, and Retry
-// (preparing without a chat) opens a new one. One failing call does not hold the others.
+// and renames a chat whose call moved. A call flagged, or back from cancelled, after its start still gets its chat until
+// it ends. A call that ended is no longer followed. A deleted chat fails the call, and Retry (preparing without a chat)
+// opens a new one. One failing call does not hold the others.
 export async function prepareCalls(db: DatabaseSync, cfg: Config, options: CallPassOptions): Promise<void> {
   const now = options.now ?? new Date(), at = utc(now.toISOString());
   const due = new Date(now.getTime() + cfg.calls.lead_minutes * 60_000).toISOString();
-  const rows = db.prepare(`SELECT * FROM call_prep WHERE (state='scheduled' AND session_id IS NULL AND start_at>? AND start_at<=?)
+  const rows = db.prepare(`SELECT * FROM call_prep WHERE (state='scheduled' AND session_id IS NULL AND end_at>? AND start_at<=?)
     OR (state<>'cancelled' AND end_at>? AND (session_id IS NOT NULL OR state='preparing'))`).all(now.toISOString(), due, now.toISOString()) as unknown as CallRow[];
   if (!rows.length) return;
   const peer = options.peer();
