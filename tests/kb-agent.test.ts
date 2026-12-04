@@ -313,7 +313,25 @@ test.each(['timeout', 'external'])('%s abort is classified without a fallback or
   expect(error).toMatchObject({ name: kind === 'external' ? 'AbortError' : 'TimeoutError' });
   expect(classify(error).error_class).toBe('dependency');
   expect(calls).toBe(1);
-  if (kind === 'external') expect(db.prepare('SELECT COUNT(*) AS n FROM health').get()?.n).toBe(0);
+  expect(db.prepare('SELECT COUNT(*) AS n FROM health').get()?.n).toBe(0);
+});
+
+test('a route still answering when the wall budget runs out stays healthy for the next assessment', async () => {
+  const { cfg } = kbFixture();
+  cfg.triage.providers = ['first', 'second'];
+  using db = openDb(cfg.db.path);
+  let now = Date.parse('2026-11-06T00:00:00Z');
+  const hosts: string[] = [];
+  const transport: typeof fetch = async (input) => {
+    hosts.push(new URL(String(input)).host);
+    if (hosts.length === 1) now += 120_001;
+    return new Response(JSON.stringify(text()));
+  };
+  const options = { db, fetch: transport, now: () => now, providers: { first: provider('http://first.invalid'), second: provider('http://second.invalid') } };
+  expect(await run(cfg, context(), [], 'new', undefined, options).catch((error: unknown) => error)).toMatchObject({ name: 'TimeoutError' });
+  expect(db.prepare("SELECT COUNT(*) AS n FROM health WHERE dependency LIKE 'provider:%' AND state<>'ok'").get()?.n).toBe(0);
+  expect(await run(cfg, context(), [], 'new', undefined, options)).toMatchObject({ action: 'new' });
+  expect(hosts).toEqual(['first.invalid', 'first.invalid']);
 });
 
 test('duplicate JSON keys are rejected instead of accepting a last-value coercion bypass', () => {

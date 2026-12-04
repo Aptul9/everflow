@@ -101,7 +101,7 @@ test('explicit cutoff is normalized but remains unresolved when absent', () => {
 });
 
 test.each([
-  ['triage', 'tool_limit', '0'], ['triage', 'tool_limit', '9'], ['triage', 'timeout_seconds', '121'],
+  ['triage', 'tool_limit', '0'], ['triage', 'tool_limit', '9'], ['triage', 'timeout_seconds', '601'],
   ['triage', 'min_confidence', '1.1'], ['triage', 'min_confidence', '-0.1'],
   ['triage', 'min_confidence', 'nan'], ['triage', 'min_confidence', 'inf'],
   ['triage', 'history_messages', '-1'], ['triage', 'history_messages', '101'], ['triage', 'history_messages', '2.5'],

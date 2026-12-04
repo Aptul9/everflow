@@ -187,7 +187,7 @@ export async function assess(cfg: Config, context: AssessmentContext, candidates
   // Provider health observed after a lost lease is stale and must not overwrite the new owner's record.
   const leased = () => { if (options.owned && !options.owned()) throw new ObsoleteAssessment('Lease lost during provider I/O'); };
   if (!Number.isSafeInteger(cfg.triage.tool_limit) || cfg.triage.tool_limit < 1 || cfg.triage.tool_limit > 8
-    || !Number.isSafeInteger(cfg.triage.timeout_seconds) || cfg.triage.timeout_seconds < 1 || cfg.triage.timeout_seconds > 120) throw new RangeError('Invalid assessment budget');
+    || !Number.isSafeInteger(cfg.triage.timeout_seconds) || cfg.triage.timeout_seconds < 1 || cfg.triage.timeout_seconds > 600) throw new RangeError('Invalid assessment budget');
   check();
   if (!cfg.triage.providers.length) throw Object.assign(new Error('No configured triage provider route'), { type: 'provider.no-route' });
   const providers = options.providers ?? triageProviders(options.providerConfigPath);
@@ -252,11 +252,13 @@ export async function assess(cfg: Config, context: AssessmentContext, candidates
       } catch (error) {
         if (signal?.aborted) throw cancelled(signal);
         leased();
-        const failure = controller.signal.aborted || now() >= deadline ? timeout() : error;
-        if (failure !== error) controller.abort(failure);
-        if (classify(failure).error_class !== 'dependency') throw failure;
-        routeFailure(db, cfg, id, failure, now(), options.random?.() ?? Math.random());
-        if (controller.signal.aborted || now() >= deadline) throw timeout();
+        // The wall budget running out is the assessment's, not the route's: a slow but healthy route stays usable
+        if (controller.signal.aborted || now() >= deadline) {
+          controller.abort(timeout());
+          throw timeout();
+        }
+        if (classify(error).error_class !== 'dependency') throw error;
+        routeFailure(db, cfg, id, error, now(), options.random?.() ?? Math.random());
         index++;
         messages = null;
         continue;
