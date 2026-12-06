@@ -21,7 +21,7 @@ function fixture(extra = '') {
   const files = scratch('calls-');
   writeFileSync(files.config, `[db]\npath = "fixture.db"\n[calls]\nenabled = true\n${extra}`);
   const cfg = loadConfig(files.config);
-  cfg.clients = { acme: { accounts: [], domains: [], keywords: [], role: 'Platform lead', calendar_companies: ['Acme Corp'] } };
+  cfg.clients = { acme: { accounts: ['me@acme.invalid'], domains: [], keywords: [], role: 'Platform lead' } };
   cfg.initiatives = { 'acme-plan': { title: 'Cost plan', client: 'acme', note: '01_Projects/acme/plan.md' } };
   return { ...files, cfg };
 }
@@ -39,10 +39,8 @@ test('[calls] is off unless literally true; lead 30 minutes and 7 days ahead by 
     expect(loadConfig(files.config).calls.enabled).toBe(false);
   }
   const files = scratch('calls-config-');
-  writeFileSync(files.config, '[db]\npath = "fixture.db"\n[clients.acme]\ncalendar_companies = ["Acme Corp"]\n');
-  const cfg = loadConfig(files.config);
-  expect(cfg.calls).toEqual({ enabled: false, lead_minutes: 30, horizon_days: 7 });
-  expect(cfg.clients.acme!.calendar_companies).toEqual(['Acme Corp']);
+  writeFileSync(files.config, '[db]\npath = "fixture.db"\n');
+  expect(loadConfig(files.config).calls).toEqual({ enabled: false, lead_minutes: 30, horizon_days: 7 });
   expect(fixture().cfg.calls.enabled).toBe(true);
 });
 
@@ -97,9 +95,13 @@ test('title, client and brief of a call', () => {
   expect(callTitle(call())).toBe(`[Call] ${local} Weekly sync`);
   expect(callTitle(call({ title: `Line one\nline two ${'x'.repeat(200)}` }))).toMatch(new RegExp(`^\\[Call\\] ${local} Line one line two x+$`));
   expect(callTitle(call({ title: 'x'.repeat(300) })).length).toBe(`[Call] ${local} `.length + 120);
-  expect(callClient(cfg, { alias: ' acme corp ' })).toBe('acme');
-  expect(callClient(cfg, { alias: 'Other' })).toBeNull();
-  expect(callClient(cfg, { alias: null })).toBeNull();
+  expect(callClient(cfg, { account: ' ME@acme.invalid ', organizer_email: 'x@other.invalid' })).toBe('acme');
+  expect(callClient(cfg, { account: 'other@other.invalid', organizer_email: null })).toBeNull();
+  expect(callClient(cfg, { account: null, organizer_email: null })).toBeNull();
+  cfg.clients.beta = { accounts: [], domains: ['beta.invalid'], keywords: [] };
+  expect(callClient(cfg, { account: 'me@personal.invalid', organizer_email: 'bob@beta.invalid' })).toBe('beta');
+  cfg.clients.gamma = { accounts: [], domains: ['beta.invalid'], keywords: [] };
+  expect(callClient(cfg, { account: 'me@personal.invalid', organizer_email: 'bob@beta.invalid' })).toBeNull();
   const brief = callBrief(cfg, call(), 'acme');
   expect(brief).toContain('- Title: Weekly sync');
   expect(brief).toContain('- Organizer: Bob <bob@acme.invalid>');
