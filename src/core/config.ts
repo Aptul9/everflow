@@ -90,8 +90,6 @@ const configSchema = z.looseObject({
     directory: z.string().min(1).optional(),
     // What is Antonio's work at this client, for triage (trusted text in its system prompt)
     role: z.string().max(2_000).optional(),
-    // Company names the OE Copilot calendar shows for this client's calls
-    calendar_companies: z.array(z.string().min(1)).optional(),
   })).default({}),
   // Initiatives on the Overview page: larger pieces of work, each summed up from its vault note. None configured, none run
   initiatives: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'initiative ids are kebab-case'), z.strictObject({

@@ -6,6 +6,7 @@ import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { healthError, healthOk, sessionGone } from './jobs.ts';
 import type { Peer } from './opencode.ts';
+import { clientsFor } from './policy.ts';
 import { modelChoice } from './settings.ts';
 import { utc } from './time.ts';
 
@@ -65,11 +66,10 @@ export async function readCalls(cfg: Config, from: Date, to: Date, fetchImpl: ty
   return { completo: (body as { completo?: unknown }).completo === true, chiamate: list.map(parseCall).filter((call): call is FlaggedCall => !!call) };
 }
 
-// The client whose [clients.<name>] calendar_companies holds the company OE Copilot shows for the call
-export function callClient(cfg: Pick<Config, 'clients'>, call: Pick<FlaggedCall, 'alias'>): string | null {
-  const company = call.alias?.trim().toLowerCase();
-  if (!company) return null;
-  return Object.entries(cfg.clients).find(([, client]) => client.calendar_companies?.some((name) => name.trim().toLowerCase() === company))?.[0] ?? null;
+// The client of the calendar's mailbox, as for mail: [clients.<name>] accounts, else domains of the mailbox and organizer
+export function callClient(cfg: Pick<Config, 'clients'>, call: Pick<FlaggedCall, 'account' | 'organizer_email'>): string | null {
+  const hit = clientsFor(cfg, call.account?.trim() ?? '', call.organizer_email ? [call.organizer_email.trim()] : []);
+  return hit.length === 1 ? hit[0]! : null;
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
