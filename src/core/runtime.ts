@@ -14,7 +14,7 @@ import { transaction } from './db.ts';
 import { bounded, childEnvironment, DaemonError } from './daemon.ts';
 import type { OwnedProcess } from './daemon.ts';
 import { ingest, IngestError, retireAccounts, schedule, sourceStart } from './ingest.ts';
-import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, owns, startRenewal } from './jobs.ts';
+import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, owns, reclaimExpired, startRenewal } from './jobs.ts';
 import type { Job } from './jobs.ts';
 import { handleTriage } from './kb-agent.ts';
 import { explainerDue, refreshExplainer } from './explainer.ts';
@@ -587,7 +587,8 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
       });
       log({ source, code: 'source.started', pid: identity.pid });
     }
-    beat(); tick();
+    // The first tick runs after the daemon reports ready: claiming a backlog of due jobs can outlast the launcher's readiness wait
+    beat(); reclaimExpired(db); soon();
     return { close, children: () => [...registry.values()] };
   } catch (error) { await close(); throw error; }
 }
