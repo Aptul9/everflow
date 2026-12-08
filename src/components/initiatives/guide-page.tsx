@@ -114,7 +114,7 @@ function Body(props: { explainer: Explainer; state: GuideState; indexVisible: bo
   const mine = ex.graph.nodes.filter((node) => node.owner === 'you' && node.status !== 'done').length;
   const latest = Object.values(ex.sources).map((source) => source.date).filter((date): date is string => !!date).sort().at(-1);
   const quiet = latest ? Math.max(0, Math.round((Date.parse(`${state.today}T00:00:00Z`) - Date.parse(`${latest.slice(0, 10)}T00:00:00Z`)) / 86_400_000)) : 'n.d.';
-  const glossary = useMemo(() => [...ex.glossary].sort((a, b) => a.term.localeCompare(b.term, 'it')), [ex]);
+  const glossary = useMemo(() => ex.glossary.toSorted((a, b) => a.term.localeCompare(b.term, 'it')), [ex]);
   const summary = state.initiative.summary;
   const selected = person ? people.get(person) : undefined;
   const showGraph = (id: string) => { setFocus(id); document.getElementById('blocchi')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); };

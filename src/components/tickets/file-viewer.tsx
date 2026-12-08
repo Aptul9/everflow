@@ -213,7 +213,7 @@ export function FileViewer(props: {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && canFind) { event.preventDefault(); setFinding(true); findInput.current?.select(); }
   };
   const findKeys = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') { event.preventDefault(); find.step(event.shiftKey ? -1 : 1); }
+    if (event.key === 'Enter') { event.preventDefault(); if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) find.step(event.shiftKey ? -1 : 1); }
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setFinding(false); }
   };
   const goTo = (index: number) => {
