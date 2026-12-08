@@ -244,7 +244,7 @@ export function DependencyGraph(props: { explainer: Explainer; today: string; fo
         return out;
       });
       let best = { left: xs.at(-1)!, top: ys[0]!, score: Infinity };
-      for (const x of [...xs].reverse()) for (const y of ys) {
+      for (const x of xs.toReversed()) for (const y of ys) {
         const right = x + w, low = y + h;
         let score = 0;
         for (const r of live) if (r.right > x - 6 && r.left < right + 6 && r.bottom > y - 6 && r.top < low + 6) score += r.weight;

@@ -28,7 +28,7 @@ function Picker(props: { label: string; value: string; items: PickItem[]; onPick
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const ordered = [...props.items].sort((a, b) => (a.group ?? '').localeCompare(b.group ?? ''));
+  const ordered = props.items.toSorted((a, b) => (a.group ?? '').localeCompare(b.group ?? ''));
   const shown = ordered.filter((item) => words.every((word) => `${item.label} ${item.value} ${item.group ?? ''}`.toLowerCase().includes(word)));
   const optionId = (index: number) => `${listId}-${index}`;
   useEffect(() => { if (open) document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' }); });
