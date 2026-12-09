@@ -236,6 +236,28 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     await history(session, signal, (messages) => (found = interval(messages, target)) !== null);
     return found as TurnDetail | null;
   };
+  // The one session in these folders whose everflow tag has this store and this ticket or call, archived ones included
+  const tagged = async (directories: string[], store: string, field: 'ticket' | 'call', value: string | number, signal?: AbortSignal) => {
+    const matches = new Set<string>();
+    for (const directory of directories) for (const archived of [false, true]) {
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await client.session.list({ directory, archived, limit: 100,
+          ...(cursor ? { cursor } : { order: 'desc' }) }, request(signal));
+        for (const session of page.data) {
+          const tag = session.metadata?.everflow;
+          if (tag && typeof tag === 'object' && !Array.isArray(tag) && tag.store_id === store && tag[field] === value
+            && directoryKey(session.location.directory) === directoryKey(directory)) matches.add(session.id);
+        }
+        cursor = page.cursor.next ?? undefined;
+        if (cursor && cursors.has(cursor)) throw new TypeError('OpenCode repeated a session cursor');
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+    }
+    if (matches.size > 1) throw Object.assign(new Error(`Duplicate OpenCode sessions for ${field} ${value}`), { type: 'opencode.duplicate-tag', status: 400 });
+    return [...matches][0] ?? null;
+  };
   // tag: the session's everflow metadata (store and ticket, or the client of an Overview chat)
   const createSession = async (title: string, tag: Record<string, string | number>, signal?: AbortSignal, choice?: { model: string; effort: string | null },
     directory = cfg.opencode.directory): Promise<{ id: string }> => {
@@ -279,25 +301,11 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     },
     // Every chat folder: the ticket's client can change between a lost create and its recovery
     async findTicket(store: string, ticket: number, signal?: AbortSignal): Promise<string | null> {
-      const matches = new Set<string>();
-      for (const directory of chatDirectories(cfg)) for (const archived of [false, true]) {
-        const cursors = new Set<string>();
-        let cursor: string | undefined;
-        do {
-          const page = await client.session.list({ directory, archived, limit: 100,
-            ...(cursor ? { cursor } : { order: 'desc' }) }, request(signal));
-          for (const session of page.data) {
-            const tag = session.metadata?.everflow;
-            if (tag && typeof tag === 'object' && !Array.isArray(tag) && tag.store_id === store && tag.ticket === ticket
-              && directoryKey(session.location.directory) === directoryKey(directory)) matches.add(session.id);
-          }
-          cursor = page.cursor.next ?? undefined;
-          if (cursor && cursors.has(cursor)) throw new TypeError('OpenCode repeated a session cursor');
-          if (cursor) cursors.add(cursor);
-        } while (cursor);
-      }
-      if (matches.size > 1) throw Object.assign(new Error(`Duplicate OpenCode sessions for ticket ${ticket}`), { type: 'opencode.duplicate-tag', status: 400 });
-      return [...matches][0] ?? null;
+      return tagged(chatDirectories(cfg), store, 'ticket', ticket, signal);
+    },
+    // The call's chat folder: a create that timed out here may still have opened the session there
+    async findCall(store: string, call: string, directory: string, signal?: AbortSignal): Promise<string | null> {
+      return tagged([directory], store, 'call', call, signal);
     },
     get: (session: string, signal?: AbortSignal) => client.session.get({ sessionID: session }, request(signal)),
     rename: (session: string, title: string, signal?: AbortSignal) => client.session.update({ sessionID: session, title }, request(signal)),
