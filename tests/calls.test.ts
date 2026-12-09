@@ -102,6 +102,13 @@ test('title, client and brief of a call', () => {
   expect(callClient(cfg, { account: 'me@personal.invalid', organizer_email: 'bob@beta.invalid' })).toBe('beta');
   cfg.clients.gamma = { accounts: [], domains: ['beta.invalid'], keywords: [] };
   expect(callClient(cfg, { account: 'me@personal.invalid', organizer_email: 'bob@beta.invalid' })).toBeNull();
+  // The alias of a calendar names its client, also in a mailbox listed under another client
+  cfg.clients.beta.keywords = ['Bravo'];
+  expect(callClient(cfg, { account: 'me@acme.invalid', organizer_email: null, alias: ' BETA ' })).toBe('beta');
+  expect(callClient(cfg, { account: 'me@acme.invalid', organizer_email: null, alias: 'bravo' })).toBe('beta');
+  expect(callClient(cfg, { account: 'me@acme.invalid', organizer_email: null, alias: 'Personal' })).toBe('acme');
+  cfg.clients.gamma.keywords = ['bravo'];
+  expect(callClient(cfg, { account: 'me@acme.invalid', organizer_email: null, alias: 'bravo' })).toBe('acme');
   const brief = callBrief(cfg, call(), 'acme');
   expect(brief).toContain('- Title: Weekly sync');
   expect(brief).toContain('- Organizer: Bob <bob@acme.invalid>');

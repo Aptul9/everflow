@@ -256,7 +256,7 @@ lead_minutes = 30   # chat created and its turn started this long before the cal
 horizon_days = 7    # window read from OE Copilot and listed on the page
 ```
 
-A call belongs to the client its calendar's mailbox belongs to, by the same rule as mail: the mailbox in `[clients.<name>] accounts`, else the domain of the mailbox or of the organizer in `domains`. A client whose mail this instance does not read can still list its mailbox in `accounts`: only the accounts of `[sources.*]` are read.
+A call belongs to the client its calendar's alias in OE Copilot names (BIP, Serco, ...), matched against the client names and `keywords` without case: one mailbox can hold calendars of several clients. An alias that names no client, or more than one, falls back to the client its calendar's mailbox belongs to, by the same rule as mail: the mailbox in `[clients.<name>] accounts`, else the domain of the mailbox or of the organizer in `domains`. A client whose mail this instance does not read can still list its mailbox in `accounts`: only the accounts of `[sources.*]` are read.
 
 The daemon reads the flagged calls every `sync_seconds` (12 hours back to `horizon_days` ahead) into the table `call_prep`, one row per event id, and keeps the read's health as `jobs:calls`. A partial calendar read (a mailbox failing, Outlook starting) changes no row. A call no longer listed in that window was unflagged and becomes `cancelled`; a call the gateway marks gone (absent from a complete read, or titled Canceled:/Annullato:) too. A cancelled call without a chat comes back as `scheduled` when it is flagged again or reappears.
 
