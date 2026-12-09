@@ -66,8 +66,13 @@ export async function readCalls(cfg: Config, from: Date, to: Date, fetchImpl: ty
   return { completo: (body as { completo?: unknown }).completo === true, chiamate: list.map(parseCall).filter((call): call is FlaggedCall => !!call) };
 }
 
-// The client of the calendar's mailbox, as for mail: [clients.<name>] accounts, else domains of the mailbox and organizer
-export function callClient(cfg: Pick<Config, 'clients'>, call: Pick<FlaggedCall, 'account' | 'organizer_email'>): string | null {
+// The client the calendar's alias names (a client name or keyword): one mailbox can hold calendars of several clients.
+// No alias match: the client of the calendar's mailbox, as for mail: [clients.<name>] accounts, else domains of the mailbox and organizer
+export function callClient(cfg: Pick<Config, 'clients'>, call: Pick<FlaggedCall, 'account' | 'organizer_email' | 'alias'>): string | null {
+  const alias = call.alias?.trim().toLowerCase();
+  const named = alias ? Object.entries(cfg.clients).filter(([name, client]) => name.toLowerCase() === alias
+    || client.keywords.some((keyword) => keyword.toLowerCase() === alias)) : [];
+  if (named.length === 1) return named[0]![0];
   const hit = clientsFor(cfg, call.account?.trim() ?? '', call.organizer_email ? [call.organizer_email.trim()] : []);
   return hit.length === 1 ? hit[0]! : null;
 }
