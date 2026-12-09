@@ -149,6 +149,8 @@ export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string,
     const now = utc(at);
     reclaimExpired(db, now);
     const triage = Number(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='triage' AND state='running'").get()!.n);
+    // Each sync or archive reads a chat history from OpenCode on the page's own thread: uncapped, they starved both
+    const maintenance = Number(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind IN ('sync','archive','purge') AND state='running'").get()!.n);
     const slots = reservations(db);
     const row = db.prepare(`WITH ordered AS (
       SELECT job.*,COALESCE(json_extract(payload,'$.chain_job'),id) AS fifo FROM job)
@@ -159,10 +161,11 @@ export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string,
         ${options.runtime ? "AND (earlier.kind NOT IN ('sync','archive','purge') OR earlier.state='running')" : ''})
       AND (j.kind<>'triage' OR ?<?)
       AND (j.kind NOT IN ('start_chat','forward') OR j.reserved_at IS NOT NULL OR j.turn_id IS NOT NULL OR ?<? OR json_extract(j.payload,'$.force')=1)
+      AND (j.kind NOT IN ('sync','archive','purge') OR ?<?)
       ${options.runtime ? `AND (j.kind<>'triage' OR ?=1)
         AND (j.kind NOT IN ('start_chat','forward') OR j.turn_id IS NOT NULL OR j.reserved_at IS NOT NULL OR ?=1 OR json_extract(j.payload,'$.force')=1 AND ?=1)
         AND (j.kind NOT IN ('sync','archive','purge') OR j.ticket IS NULL OR NOT ${pendingInputSql('j.ticket', 'j.id')})` : ''}
-      ORDER BY j.fifo,j.id LIMIT 1`).get(now, triage, cfg.jobs.triage_concurrency, slots, cfg.jobs.turn_concurrency,
+      ORDER BY j.fifo,j.id LIMIT 1`).get(now, triage, cfg.jobs.triage_concurrency, slots, cfg.jobs.turn_concurrency, maintenance, cfg.jobs.maintenance_concurrency,
         ...(options.runtime ? [Number(cfg.tickets.enabled), Number(cfg.tickets.enabled && cfg.chats.enabled && options.inputReady !== false),
           Number(cfg.tickets.enabled && cfg.chats.enabled)] : []));
     if (!row) return null;

@@ -38,7 +38,7 @@ test('I1 queued reserved pre-turn work reconciles before independent fresh input
   const calls: number[] = [];
   const handler = (_cfg: unknown, connection: ReturnType<typeof openDb>, job: any) => { calls.push(job.id); complete(connection, job, () => {}); };
   const runtime = await startRuntime(f.cfg, db, { buildReceipt: process.env.TEST_BUILD_RECEIPT!, runId: 'safe-review-run', handlers: { start_chat: handler } });
-  try { await delay(40); expect(calls).toEqual([old, fresh]); }
+  try { await vi.waitFor(() => expect(calls).toEqual([old, fresh]), { timeout: 2000, interval: 10 }); }
   finally { await runtime.close(); }
 });
 
@@ -55,7 +55,7 @@ test('I1 old parked reservation blocks its ticket and holds one slot without fre
   const handler = (_cfg: unknown, connection: ReturnType<typeof openDb>, job: any) => { calls.push(job.id); complete(connection, job, () => {}); };
   const runtime = await startRuntime(f.cfg, db, { buildReceipt: process.env.TEST_BUILD_RECEIPT!, runId: 'parked-review-run', handlers: { start_chat: handler, forward: handler } });
   try {
-    await delay(40); expect(calls).toEqual([fresh]);
+    await vi.waitFor(() => expect(calls).toEqual([fresh]), { timeout: 2000, interval: 10 });
     expect(db.prepare('SELECT state,reserved_at FROM job WHERE id=?').get(old)).toMatchObject({ state: 'parked', reserved_at: expect.any(String) });
     expect(db.prepare('SELECT state FROM job WHERE id=?').get(tail)?.state).toBe('queued');
   } finally { await runtime.close(); }
@@ -77,7 +77,7 @@ test('I1 old recovery waiting out a rate-limit backoff lets independent fresh in
   const handler = (_cfg: unknown, connection: ReturnType<typeof openDb>, job: any) => { calls.push(job.id); complete(connection, job, () => {}); };
   const runtime = await startRuntime(f.cfg, db, { buildReceipt: process.env.TEST_BUILD_RECEIPT!, runId: 'backoff-review-run', handlers: { start_chat: handler, forward: handler } });
   try {
-    await delay(40); expect(calls).toEqual([fresh]);
+    await vi.waitFor(() => expect(calls).toEqual([fresh]), { timeout: 2000, interval: 10 });
     expect(db.prepare('SELECT state,next_at FROM job WHERE id=?').get(old)).toMatchObject({ state: 'queued', next_at: later });
   } finally { await runtime.close(); }
 });

@@ -158,6 +158,7 @@ These values come from the exported schema in [config.ts](src/core/config.ts), n
   "jobs": {
     "triage_concurrency": 3,
     "turn_concurrency": 4,
+    "maintenance_concurrency": 3,
     "lease_seconds": 120,
     "renew_seconds": 30,
     "backoff_initial_seconds": 10,

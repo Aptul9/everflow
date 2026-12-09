@@ -530,7 +530,7 @@ test.each(['sync', 'archive', 'purge'] as const)('maintenance %s never parks for
 });
 
 test('enforces the global three-triage cap across connections without limiting collect or sync polling', () => {
-  const { path, cfg } = fixture();
+  const { path, cfg } = fixture({ maintenance_concurrency: 6 });
   using first = openDb(path);
   using second = openDb(path);
   const ids = Array.from({ length: 5 }, (_, n) => jobs.enqueue(first, 'triage', `triage:${n}`, {}));
@@ -939,6 +939,22 @@ test('concurrent triage claims cannot exceed the global triage cap', async () =>
   const results = await raceClaims(cfg, AT, 5);
   expect(results.filter((id) => id !== null)).toHaveLength(2);
   expect(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='triage' AND state='running'").get()?.n).toBe(2);
+});
+
+test('sync, archive and purge share one running cap; other kinds still claim past it', () => {
+  const { path, cfg } = fixture({ maintenance_concurrency: 2 });
+  using db = openDb(path);
+  for (let n = 0; n < 3; n++) {
+    const owner = ticket(db, `Chat ${n}`);
+    jobs.enqueue(db, 'sync', `sync:ticket:${owner}`, {}, owner);
+    jobs.enqueue(db, 'archive', `archive:ticket:${owner}`, {}, owner);
+  }
+  jobs.enqueue(db, 'triage', 'triage:after-sweep', {});
+  const claimed = [1, 2, 3, 4].map(() => jobs.claim(db, cfg, 'run-1', AT)?.kind ?? null);
+  expect(claimed).toEqual(['sync', 'sync', 'triage', null]);
+  db.prepare("UPDATE job SET state='done' WHERE kind='sync' AND state='running' AND id=(SELECT MIN(id) FROM job WHERE kind='sync')").run();
+  expect(jobs.claim(db, cfg, 'run-1', AT)?.kind).toBe('archive');
+  expect(jobs.claim(db, cfg, 'run-1', AT)).toBeNull();
 });
 
 test('a turn asking Antonio a question frees its chat slot; Start now skips the slots and the restart hold', () => {

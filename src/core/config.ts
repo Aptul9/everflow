@@ -13,6 +13,7 @@ const rollout = z.object({ enabled: z.preprocess((value) => value === true, z.bo
 const jobs = z.strictObject({
   triage_concurrency: positive.default(3),
   turn_concurrency: positive.default(4),
+  maintenance_concurrency: positive.default(3),
   lease_seconds: positive.default(120),
   renew_seconds: positive.default(30),
   backoff_initial_seconds: positive.default(10),
