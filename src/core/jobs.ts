@@ -137,12 +137,17 @@ export function hasPendingInput(db: DatabaseSync, ticket: number, except = -1): 
   return db.prepare(`SELECT 1 WHERE ${pendingInputSql('$ticket', '$except')}`).get({ ticket, except }) !== undefined;
 }
 
+export function reclaimExpired(db: DatabaseSync, at?: string): void {
+  const now = utc(at);
+  db.prepare(`UPDATE job SET state='queued',lease_until=NULL,lease_token=NULL,run_id=NULL,updated_at=?
+    WHERE state='running' AND lease_until<=?`).run(now, now);
+}
+
 export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string, options: { runtime?: boolean; inputReady?: boolean } = {}): Job | null {
   if (!runId) throw new TypeError('A nonempty run id is required');
   return transaction(db, () => {
     const now = utc(at);
-    db.prepare(`UPDATE job SET state='queued',lease_until=NULL,lease_token=NULL,run_id=NULL,updated_at=?
-      WHERE state='running' AND lease_until<=?`).run(now, now);
+    reclaimExpired(db, now);
     const triage = Number(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='triage' AND state='running'").get()!.n);
     const slots = reservations(db);
     const row = db.prepare(`WITH ordered AS (

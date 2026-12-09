@@ -31,7 +31,8 @@ CREATE INDEX IF NOT EXISTS message_conversation ON message(conversation);
 CREATE INDEX IF NOT EXISTS message_batch ON message(batch);
 CREATE INDEX IF NOT EXISTS batch_ticket ON batch(ticket);
 CREATE INDEX IF NOT EXISTS turn_ticket ON turn(ticket);
-CREATE INDEX IF NOT EXISTS timeline_ticket ON timeline(ticket);`;
+CREATE INDEX IF NOT EXISTS timeline_ticket ON timeline(ticket);
+CREATE INDEX IF NOT EXISTS job_ticket_live ON job(ticket, id) WHERE state IN ('queued','running','parked');`;
 
 // Any write that can move a ticket's card to another column marks it; the daemon's retitle worker drains the marks.
 // Triggers rather than call sites, so page actions, the runtime and the chat's own ticket CLI are all covered.
