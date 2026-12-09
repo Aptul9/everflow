@@ -305,6 +305,24 @@ test('OpenChamber down at the due time: the call keeps its state with the error 
   expect(row(db)).toMatchObject({ state: 'preparing', session_id: 'ses_1', error: null });
 });
 
+test('a create whose answer was lost adopts the chat OpenCode opened instead of opening a second one', async () => {
+  const { path, cfg } = fixture();
+  await using peer = await scriptedPeer();
+  cfg.opencode.url = peer.url;
+  using db = openDb(path);
+  prepareStart(db);
+  syncCalls(db, cfg, read(call()), NOW);
+  peer.state.loseCreate = true;
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: NOW });
+  expect(row(db)).toMatchObject({ state: 'scheduled', session_id: null });
+  expect(row(db).error).toBeTruthy();
+  await prepareCalls(db, cfg, { peer: () => connect(cfg), now: NOW });
+  expect(peer.sessions.size).toBe(1);
+  expect(peer.calls.filter((item) => item.method === 'POST' && item.url.pathname === '/api/session')).toHaveLength(1);
+  expect(row(db)).toMatchObject({ state: 'preparing', session_id: 'ses_1', error: null });
+  expect(peer.calls.find((item) => item.url.pathname === '/api/session/ses_1/prompt')!.body).toMatchObject({ id: row(db).prompt_id, text: callBrief(cfg, call(), 'acme') });
+});
+
 test('a failed calendar read is reported as health and leaves the calls as they are; the page lists them', async () => {
   const { path, cfg } = fixture();
   using db = openDb(path);

@@ -192,7 +192,9 @@ export async function prepareCalls(db: DatabaseSync, cfg: Config, options: CallP
         const directory = callDirectory(cfg, row.client);
         mkdirSync(directory, { recursive: true });
         const title = callTitle(call);
-        session = (await peer.createSession(title, { store_id: store(db), call: row.key }, options.signal, modelChoice(db, cfg, 'call'), directory)).id;
+        // a create that timed out here may have opened the chat anyway: adopt it rather than open a second one
+        session = await peer.findCall(store(db), row.key, directory, options.signal)
+          ?? (await peer.createSession(title, { store_id: store(db), call: row.key }, options.signal, modelChoice(db, cfg, 'call'), directory)).id;
         if (!session) throw failure(502, 'calls.session', 'OpenCode returned no session identity');
         set(db, row.key, { session_id: session, prompt_id: prompt, title, state: 'preparing', error: null }, at);
       }
