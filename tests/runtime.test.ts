@@ -233,6 +233,18 @@ test('maintenance uses per-ticket/day keys and due-only rearm without unfinished
   expect(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='sync' AND state IN ('queued','running')").get()?.n).toBe(1);
 });
 
+test('maintenance gives an archived chat a sync only, until a new turn clears archived_at', () => {
+  const { path, cfg } = fixture();
+  using db = openDb(path);
+  const ticket = owner(db);
+  db.prepare('UPDATE ticket SET archived_at=? WHERE id=?').run(AT, ticket);
+  runtime.scheduleMaintenance(db, cfg, AT);
+  expect(db.prepare('SELECT kind FROM job WHERE ticket=? ORDER BY id').all(ticket).map((row) => row.kind)).toEqual(['sync']);
+  db.prepare('UPDATE ticket SET archived_at=NULL WHERE id=?').run(ticket);
+  runtime.scheduleMaintenance(db, cfg, AT);
+  expect(db.prepare('SELECT kind FROM job WHERE ticket=? ORDER BY id').all(ticket).map((row) => row.kind)).toEqual(['sync', 'archive']);
+});
+
 test('a rearmed sync starts its backoff over and the interval no longer chases stale titles', () => {
   const { path, cfg } = fixture();
   using db = openDb(path);

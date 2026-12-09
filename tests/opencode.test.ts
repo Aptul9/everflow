@@ -286,6 +286,23 @@ test('latestReport returns the latest completed interval identity, not session t
   expect((await api.get('ses_1')).time.archived).toBeUndefined();
 });
 
+test('latestReport and turnDetail stop paging once the newest page settles the turn', async () => {
+  await using peer = await scriptedPeer();
+  const { cfg } = config(peer.url);
+  peer.sessions.set('ses_1', remoteSession('ses_1', cfg.opencode.directory));
+  const older = Array.from({ length: 60 }, (_, n) => [user(`msg_old_${n}`), answer(`asst_old_${n}`, `STATUS: working | Old ${n}`)]).flat();
+  peer.messages.set('ses_1', [...older, user('msg_latest'), answer('asst_latest', 'STATUS: done | Latest'),
+    { id: 'idle_latest', type: 'idle', time: { created: PEER_AT + 500 }, outcome: 'succeeded' }]);
+  const api = transport.connect(cfg);
+  const pages = () => peer.calls.filter((call) => call.url.pathname.endsWith('/message')).length;
+  expect(await api.latestReport('ses_1')).toMatchObject({ prompt_id: 'msg_latest', assistant_id: 'asst_latest', text: 'STATUS: done | Latest' });
+  expect(pages()).toBe(1);
+  expect(await api.turnDetail('ses_1', 'msg_latest')).toMatchObject({ state: 'terminal', outcome: 'succeeded' });
+  expect(pages()).toBe(2);
+  expect(await api.turnDetail('ses_1', 'msg_old_0')).toMatchObject({ prompt_id: 'msg_old_0', state: 'terminal' });
+  expect(pages()).toBe(5);
+});
+
 test('missing session is a structured job error rather than an unknown retry loop', async () => {
   await using peer = await scriptedPeer();
   const { cfg } = config(peer.url);

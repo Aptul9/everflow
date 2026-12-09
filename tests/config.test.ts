@@ -19,7 +19,7 @@ test('defaults to disabled tickets/chats and every approved policy value', () =>
   expect(cfg.windows).toMatchObject({ outlook: 300, teams: 120, teamsrelay: 120 });
   expect(cfg.web).toEqual({ port: 8789, everid_subjects: [] });
   expect(cfg.jobs).toEqual({
-    triage_concurrency: 3, turn_concurrency: 4, lease_seconds: 120, renew_seconds: 30,
+    triage_concurrency: 3, turn_concurrency: 4, maintenance_concurrency: 3, lease_seconds: 120, renew_seconds: 30,
     backoff_initial_seconds: 10, backoff_max_seconds: 1800, backoff_jitter: 0.2,
     max_attempts: 5, max_recoveries: 2, dependency_failure_threshold: 3, collect_seconds: 10, sync_seconds: 300, heartbeat_seconds: 10,
     archive_hours: 24, reopen_days: 2, purge_days: 30, log_max_bytes: 10485760, log_files: 5,
@@ -107,7 +107,7 @@ test.each([
   ['triage', 'history_messages', '-1'], ['triage', 'history_messages', '101'], ['triage', 'history_messages', '2.5'],
   ['windows', 'outlook', '299'], ['windows', 'teams', '119'], ['windows', 'teamsrelay', '119'],
   ['web', 'port', '0'], ['web', 'port', '65536'], ['web', 'port', '8789.5'],
-  ['jobs', 'triage_concurrency', '0'], ['jobs', 'turn_concurrency', '0'],
+  ['jobs', 'triage_concurrency', '0'], ['jobs', 'turn_concurrency', '0'], ['jobs', 'maintenance_concurrency', '0'],
   ['jobs', 'lease_seconds', '0'], ['jobs', 'renew_seconds', '120'],
   ['jobs', 'backoff_initial_seconds', '1801'], ['jobs', 'backoff_jitter', '1.1'],
   ['jobs', 'backoff_jitter', '-0.1'], ['jobs', 'max_attempts', '0'], ['jobs', 'max_recoveries', '-1'],

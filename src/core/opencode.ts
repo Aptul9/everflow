@@ -215,18 +215,26 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
   const fetcher = authenticatedFetch({ url, password, openchamber, timeoutMs: options.timeoutMs ?? 30_000, ...(options.fetch ? { fetch: options.fetch } : {}) });
   const client = OpenCode.make({ baseUrl: base, fetch: fetcher });
   const request = (signal?: AbortSignal) => signal ? { signal } : {};
-  const history = async (session: string, signal?: AbortSignal) => {
+  // Newest first; enough ends the walk at the first page that settles what the caller reads
+  const history = async (session: string, signal?: AbortSignal, enough?: (messages: SessionMessageInfo[]) => boolean) => {
     const messages: SessionMessageInfo[] = [];
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
       const page = await client.message.list({ sessionID: session, limit: 50, ...(cursor ? { cursor } : { order: 'desc' }) }, request(signal));
       messages.push(...page.data);
+      if (enough?.(messages)) break;
       cursor = page.cursor.next ?? undefined;
       if (cursor && cursors.has(cursor)) throw new TypeError('OpenCode repeated a message cursor');
       if (cursor) cursors.add(cursor);
     } while (cursor);
     return messages;
+  };
+  // interval() stops at the turn it reports, so older pages cannot change its answer
+  const report = async (session: string, target: string | undefined, signal?: AbortSignal) => {
+    let found: TurnDetail | null = null;
+    await history(session, signal, (messages) => (found = interval(messages, target)) !== null);
+    return found as TurnDetail | null;
   };
   // tag: the session's everflow metadata (store and ticket, or the client of an Overview chat)
   const createSession = async (title: string, tag: Record<string, string | number>, signal?: AbortSignal, choice?: { model: string; effort: string | null },
@@ -305,14 +313,14 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     // Drops an input still waiting in the inbox; one the session already took stays in its history
     cancelInput: (session: string, id: string, signal?: AbortSignal) => client.session.inbox.cancel({ sessionID: session, inboxID: id }, request(signal)),
     async turnDetail(session: string, prompt: string, signal?: AbortSignal): Promise<TurnDetail> {
-      const detail = interval(await history(session, signal), prompt);
+      const detail = await report(session, prompt, signal);
       if (detail) return detail;
       const waiting = (await client.session.inbox.list({ sessionID: session }, request(signal))).find((input) => input.id === prompt);
       return { state: waiting ? 'waiting' : 'absent', prompt_id: prompt, prompt_at: waiting?.time.created ?? null,
         text: '', outcome: null, error: null, assistant_id: null, completed_at: null };
     },
     async latestReport(session: string, signal?: AbortSignal): Promise<TurnDetail | null> {
-      return interval(await history(session, signal));
+      return report(session, undefined, signal);
     },
     // Every input the session holds, Everflow's or typed in the chat
     async inputs(session: string, signal?: AbortSignal): Promise<{ id: string; created: number }[]> {

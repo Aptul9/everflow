@@ -941,6 +941,22 @@ test('concurrent triage claims cannot exceed the global triage cap', async () =>
   expect(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='triage' AND state='running'").get()?.n).toBe(2);
 });
 
+test('sync, archive and purge share one running cap; other kinds still claim past it', () => {
+  const { path, cfg } = fixture({ maintenance_concurrency: 2 });
+  using db = openDb(path);
+  for (let n = 0; n < 3; n++) {
+    const owner = ticket(db, `Chat ${n}`);
+    jobs.enqueue(db, 'sync', `sync:ticket:${owner}`, {}, owner);
+    jobs.enqueue(db, 'archive', `archive:ticket:${owner}`, {}, owner);
+  }
+  jobs.enqueue(db, 'triage', 'triage:after-sweep', {});
+  const claimed = [1, 2, 3, 4].map(() => jobs.claim(db, cfg, 'run-1', AT)?.kind ?? null);
+  expect(claimed).toEqual(['sync', 'sync', 'triage', null]);
+  db.prepare("UPDATE job SET state='done' WHERE kind='sync' AND state='running' AND id=(SELECT MIN(id) FROM job WHERE kind='sync')").run();
+  expect(jobs.claim(db, cfg, 'run-1', AT)?.kind).toBe('archive');
+  expect(jobs.claim(db, cfg, 'run-1', AT)).toBeNull();
+});
+
 test('a turn asking Antonio a question frees its chat slot; Start now skips the slots and the restart hold', () => {
   const { path, cfg } = fixture({ turn_concurrency: 1 });
   cfg.tickets.enabled = cfg.chats.enabled = true;
