@@ -530,7 +530,7 @@ test.each(['sync', 'archive', 'purge'] as const)('maintenance %s never parks for
 });
 
 test('enforces the global three-triage cap across connections without limiting collect or sync polling', () => {
-  const { path, cfg } = fixture();
+  const { path, cfg } = fixture({ maintenance_concurrency: 6 });
   using first = openDb(path);
   using second = openDb(path);
   const ids = Array.from({ length: 5 }, (_, n) => jobs.enqueue(first, 'triage', `triage:${n}`, {}));
