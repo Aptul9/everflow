@@ -1053,18 +1053,42 @@ test('Make ticket on input naming no client takes the client of the chat\'s late
   expect(db.prepare('SELECT client FROM ticket WHERE id=?').get(api.makeTicket(db, input, AT, 'you', cfg))).toEqual({ client: 'other' });
 });
 
-test('a ticket shows the newest 50 messages of its own chats, not of chats it keeps as context', () => {
+test('a ticket shows its input and the 10 messages of its own chats before it, not chats it keeps as context', () => {
   using db = openDb(fixture().path);
-  for (let n = 0; n < 60; n++) batch(db, { conversation_id: 'long-chat', sent_at: `2026-11-05T22:${String(n).padStart(2, '0')}:00.000000Z`, text: `Line ${n}` });
+  const batches: number[] = [];
+  for (let n = 0; n < 60; n++) batches.push(batch(db, { conversation_id: 'long-chat', sent_at: `2026-11-05T22:${String(n).padStart(2, '0')}:00.000000Z`, text: `Line ${n}` }));
   const chat = Number(db.prepare("SELECT id FROM conversation WHERE native_id='long-chat'").get()!.id);
   const earlier = ticket(db, { lifecycle: 'dismissed', closed_at: OLD });
   const owner = ticket(db, { lifecycle: 'active' });
   link(db, earlier, chat, 'context');
   link(db, owner, chat);
+  expect(api.detail(db, owner).messages.map((message) => message.text)).toEqual(Array.from({ length: 10 }, (_, n) => `Line ${59 - n}`));
+  for (const id of batches.slice(-2)) db.prepare("UPDATE batch SET ticket=?,outcome='proposed' WHERE id=?").run(owner, id);
   const shown = api.detail(db, owner).messages;
-  expect(shown).toHaveLength(api.TICKET_MESSAGES);
-  expect([shown[0]!.text, shown.at(-1)!.text]).toEqual(['Line 59', 'Line 10']);
+  expect(shown).toHaveLength(api.STRETCH_MESSAGES + 2);
+  expect([shown[0]!.text, shown.at(-1)!.text]).toEqual(['Line 59', 'Line 48']);
+  expect(api.briefMessages(db, owner).omitted).toBe(48);
   expect(api.detail(db, earlier).messages).toEqual([]);
+});
+
+test('the stretch reaches 24 hours back from the oldest of the newest 30 input messages; answered replies are not input', () => {
+  using db = openDb(fixture().path);
+  const owner = ticket(db, { lifecycle: 'active' });
+  const old = batch(db, { conversation_id: 'chat', sent_at: '2026-11-04T10:00:00.000000Z', text: 'Two days before' });
+  batch(db, { conversation_id: 'chat', sent_at: '2026-11-05T09:00:00.000000Z', text: 'Same morning' });
+  const answered = batch(db, { conversation_id: 'chat', sent_at: '2026-11-05T09:30:00.000000Z', text: 'My reply', sender_is_me: true, sender: 'me@acme.invalid' });
+  link(db, owner, conversation(db, old));
+  db.prepare("UPDATE batch SET ticket=?,outcome='answered' WHERE id=?").run(owner, answered);
+  for (let n = 0; n < 35; n++) {
+    const id = batch(db, { conversation_id: 'chat', sent_at: `2026-11-05T22:${String(n).padStart(2, '0')}:00.000000Z`, text: `Ask ${n}` });
+    db.prepare("UPDATE batch SET ticket=?,outcome='proposed' WHERE id=?").run(owner, id);
+  }
+  const { messages, omitted } = api.briefMessages(db, owner);
+  const texts = messages.map((message) => message.text);
+  // Ask 0-4 are input past the newest 30: they fall in the stretch with the morning lines
+  expect(texts).toEqual(['Same morning', 'My reply', ...Array.from({ length: 35 }, (_, n) => `Ask ${n}`)]);
+  expect(texts).toHaveLength(7 + api.INPUT_MESSAGES);
+  expect(omitted).toBe(1);
 });
 
 test('sender display-name addresses still infer only configured client domains', () => {

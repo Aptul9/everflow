@@ -35,6 +35,7 @@ export function ticketDetail(db: DatabaseSync, id: number): TicketDetail {
   const view = detail(db, id);
   const row = view.ticket;
   const messages = view.messages.map(message);
+  const related = view.related.map((row) => ({ ...message(row), conversation: row.conversation_title ?? '(untitled)' }));
   const timeline = view.timeline.map(({ id, at, kind, actor, body, link }) => ({ id, at, kind, actor, body, link }));
   const refs = (view.refs as unknown as (Reference & { ticket: number })[]).map(({ id, kind, key, url, seen_in }) => ({ id, kind, key, url, seen_in }))
     .sort((a, b) => b.id - a.id);
@@ -48,7 +49,7 @@ export function ticketDetail(db: DatabaseSync, id: number): TicketDetail {
     report_line: row.report_line, session_id: row.session_id, chat_running: !!row.chat_running_at,
     asking: row.lifecycle === 'active' && row.asking ? String((JSON.parse(row.asking) as { text?: unknown }).text ?? '') : null, chat_waiting_since: typeof waiting === 'string' ? waiting : null, session_title: row.session_title, reason: timeline.find((event) => event.kind === 'triage')?.body ?? null,
     why: parseWhy(row.why), dismissed_by: row.dismissed_by === 'overview_chat' || row.dismissed_by === 'overview_refresh' ? row.dismissed_by : null, restorable: restorable(row), fresh: null,
-    timeline_revision: representation(timeline).etag, messages, refs };
+    timeline_revision: representation(timeline).etag, messages, related, refs };
   return { ticket, messages, refs, timeline };
 }
 

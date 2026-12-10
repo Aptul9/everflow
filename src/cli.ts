@@ -22,6 +22,7 @@ Commands:
   ticket merge SOURCE_ID TARGET_ID
   ticket relink CONVERSATION_ID TARGET_ID
   ticket close ID [--reason TEXT]
+  messages search --client NAME [--query WORDS] [--person NAME] [--conversation ID] [--days N] [--limit N]
   job list
   job retry ID
   job park ID [--reason TEXT]
@@ -58,6 +59,7 @@ export interface Command {
   ticket?: { client: string; title: string; summary?: string; ask?: string; proposal?: string; kb_notes?: string[]; key?: string; initiative?: string; origin?: 'ai' };
   // ticket list and ticket dismiss: the client, and for list the initiative
   scope?: { client: string; initiative?: string };
+  search?: { client: string; query?: string; person?: string; conversation?: number; days?: number; limit?: number };
 }
 
 export function parseCommand(args: string[], artifactEnvironment = process.env.EVERFLOW_ARTIFACT): Command {
@@ -67,15 +69,16 @@ export function parseCommand(args: string[], artifactEnvironment = process.env.E
       reason: { type: 'string' }, all: { type: 'boolean' }, 'run-id': { type: 'string' },
       client: { type: 'string' }, title: { type: 'string' }, summary: { type: 'string' }, ask: { type: 'string' }, proposal: { type: 'string' },
       'kb-note': { type: 'string', multiple: true }, key: { type: 'string' }, initiative: { type: 'string' }, ai: { type: 'boolean' },
+      query: { type: 'string' }, person: { type: 'string' }, conversation: { type: 'string' }, days: { type: 'string' }, limit: { type: 'string' },
     } }); } catch { throw new CliError('cli.arguments'); }
   })();
   const { values, positionals } = parsed;
   const names = (parsed.tokens ?? []).filter((token) => token.kind === 'option' && token.name !== 'kb-note').map((token) => token.name);
   if (new Set(names).size !== names.length) throw new CliError('cli.arguments');
   if (values.help || !args.length || positionals[0] === 'help') return { name: 'help', args: [] };
-  const name = positionals.slice(0, ['ticket', 'job', 'quarantine'].includes(positionals[0] ?? '') ? 2 : 1).join(' ');
+  const name = positionals.slice(0, ['ticket', 'job', 'quarantine', 'messages'].includes(positionals[0] ?? '') ? 2 : 1).join(' ');
   const count: Record<string, number> = { start: 0, stop: 0, status: 0, 'ticket show': 1, 'ticket create': 0, 'ticket list': 0, 'ticket merge': 2, 'ticket relink': 2, 'ticket close': 1,
-    'job list': 0, 'job retry': 1, 'job park': 1, 'quarantine replay': values.all ? 0 : 1, _run: 0 };
+    'messages search': 0, 'job list': 0, 'job retry': 1, 'job park': 1, 'quarantine replay': values.all ? 0 : 1, _run: 0 };
   if (!(name in count) && name !== 'ticket dismiss') throw new CliError('cli.arguments');
   const rest = positionals.slice(name.includes(' ') ? 2 : 1);
   // ticket dismiss takes one ticket or more
@@ -83,9 +86,13 @@ export function parseCommand(args: string[], artifactEnvironment = process.env.E
   if (values.all && name !== 'quarantine replay' || values.port !== undefined && !['start', '_run'].includes(name)
     || values.reason !== undefined && !['job park', 'ticket close', 'ticket dismiss'].includes(name) || values['run-id'] !== undefined && name !== '_run') throw new CliError('cli.arguments');
   const ticketFields = (['client', 'title', 'summary', 'ask', 'proposal', 'kb-note', 'key', 'initiative', 'ai'] as const).filter((option) => values[option] !== undefined);
-  const allowed = name === 'ticket list' ? ['client', 'initiative'] : name === 'ticket dismiss' ? ['client'] : [];
+  const allowed = name === 'ticket list' ? ['client', 'initiative'] : name === 'ticket dismiss' || name === 'messages search' ? ['client'] : [];
   if (name === 'ticket create' ? typeof values.client !== 'string' || typeof values.title !== 'string'
     : ticketFields.some((option) => !allowed.includes(option)) || allowed.length > 0 && typeof values.client !== 'string') throw new CliError('cli.arguments');
+  // messages search: a positive whole number for each numeric option; words and a person only there
+  const numeric = (['conversation', 'days', 'limit'] as const).map((option) => [option, values[option]] as const);
+  if (name !== 'messages search' && (values.query !== undefined || values.person !== undefined || numeric.some(([, value]) => value !== undefined))
+    || numeric.some(([, value]) => value !== undefined && !/^[1-9]\d{0,8}$/.test(value))) throw new CliError('cli.arguments');
   // the Overview chat's dismissal always says why
   if (name === 'ticket dismiss' && (typeof values.reason !== 'string' || !values.reason.trim())) throw new CliError('cli.arguments');
   const port = values.port === undefined ? undefined : Number(values.port);
@@ -101,7 +108,10 @@ export function parseCommand(args: string[], artifactEnvironment = process.env.E
       ...(values.ask === undefined ? {} : { ask: values.ask }), ...(values.proposal === undefined ? {} : { proposal: values.proposal }),
       ...(values['kb-note'] === undefined ? {} : { kb_notes: values['kb-note'] }), ...(values.key === undefined ? {} : { key: values.key }),
       ...(values.initiative === undefined ? {} : { initiative: values.initiative }), ...(values.ai ? { origin: 'ai' as const } : {}) } } : {}),
-    ...(name === 'ticket list' || name === 'ticket dismiss' ? { scope: { client: values.client!, ...(values.initiative === undefined ? {} : { initiative: values.initiative }) } } : {}) };
+    ...(name === 'ticket list' || name === 'ticket dismiss' ? { scope: { client: values.client!, ...(values.initiative === undefined ? {} : { initiative: values.initiative }) } } : {}),
+    ...(name === 'messages search' ? { search: { client: values.client!, ...(values.query === undefined ? {} : { query: values.query }),
+      ...(values.person === undefined ? {} : { person: values.person }),
+      ...Object.fromEntries(numeric.flatMap(([option, value]) => value === undefined ? [] : [[option, Number(value)]])) } } : {}) };
 }
 
 export function cliFailure(error: unknown): { error: { code: string; reason?: string; native_status?: number } & FailureFields } {
@@ -149,12 +159,13 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   } else {
     if (!fs.existsSync(cfg.db.path)) throw Object.assign(new Error('instance.unavailable'), { code: 'instance.unavailable' });
     const { DatabaseSync } = await import('node:sqlite');
-    const write = !['ticket show', 'ticket list', 'job list'].includes(command.name);
+    const write = !['ticket show', 'ticket list', 'messages search', 'job list'].includes(command.name);
     using db = new DatabaseSync(cfg.db.path, { readOnly: !write, timeout: 30000 });
     if (db.prepare('PRAGMA user_version').get()!.user_version !== 2) throw Object.assign(new Error('instance.schema'), { code: 'instance.schema' });
     const { transaction } = await import('./core/db.ts');
     const tickets = await import('./core/tickets.ts');
     const jobs = await import('./core/jobs.ts');
+    const related = await import('./core/related.ts');
     const operation = () => {
       const [one, two] = command.args;
       switch (command.name) {
@@ -168,6 +179,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
           const ticket = tickets.close(db, one!, command.reason ?? '');
           return { ticket, lifecycle: db.prepare('SELECT lifecycle FROM ticket WHERE id=?').get(ticket)!.lifecycle };
         }
+        case 'messages search': return related.searchMessages(db, cfg, command.search!);
         case 'job list': return db.prepare('SELECT * FROM job ORDER BY id').all();
         case 'job retry': case 'job park': {
           if (!db.prepare('SELECT 1 FROM job WHERE id=?').get(one!)) throw Object.assign(new Error('job.not-found'), { code: 'job.not-found' });

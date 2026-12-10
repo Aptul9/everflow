@@ -156,7 +156,7 @@ test('a Start brief carries no discussion wording', async () => {
   expect(text).not.toContain('Nothing is approved yet');
 });
 
-test('a brief quotes the newest 50 messages as a transcript and says how many earlier ones it left out', async () => {
+test('a brief quotes the newest 30 input messages and 10 before them as a transcript and says how many it left out', async () => {
   await using peer = await scriptedPeer();
   const { cfg, path } = chatFixture(peer.url);
   using db = openDb(path);
@@ -165,9 +165,11 @@ test('a brief quotes the newest 50 messages as a transcript and says how many ea
   chat.approve(cfg, db, ticket, '');
   await chat.startChat(cfg, db, claimed(db, cfg));
   const text = String(db.prepare('SELECT text FROM turn').get()!.text);
-  expect(text).toContain('3 earlier messages omitted');
-  expect(text).not.toContain('  Line 2\n');
-  expect(text).toContain('  Line 3\n');
+  expect(text).toContain("13 other messages of this ticket's chats omitted");
+  expect(text).not.toContain('  Line 12\n');
+  expect(text).toContain('  Line 13\n');
+  expect(text).toContain('No configured client is set on this ticket, so there is no message search');
+  expect(text).not.toContain('Related messages from');
   expect(text.match(/^Conversation /gm)).toHaveLength(1);
   expect(text.match(/^END THIRD-PARTY SOURCE DATA$/gm)).toHaveLength(1);
   expect(text).not.toContain('"message_id"');
