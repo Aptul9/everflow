@@ -211,7 +211,7 @@ function brief(cfg: Config, db: DatabaseSync, owner: Ticket, own: readonly Messa
   const stretch = briefMessages(db, owner.id);
   const messages = stretch.messages.filter((message) => !quoted.has(message.id));
   const omitted = stretch.omitted;
-  const related = pickedMessages(db, owner.id, owner.session_id);
+  const related = pickedMessages(db, owner.id);
   const refs = db.prepare('SELECT kind,key,url FROM ticket_ref WHERE ticket=? ORDER BY id').all(owner.id);
   return `${instructions(cfg, owner.id, buildReceipt)}
 ${searchHelp(cfg, owner, buildReceipt)}
@@ -250,19 +250,18 @@ function briefless(db: DatabaseSync, owner: Ticket): boolean {
       && !db.prepare("SELECT 1 FROM turn WHERE ticket=? AND session_id=? AND state<>'cancelled'").get(owner.id, owner.session_id);
 }
 
-// Before a brief, once per chat session: the related messages it quotes. A failed pick is recorded and the brief goes without.
+// Triage picks the related messages when it proposes a ticket; a ticket that never had a pick (made by hand, by Make ticket
+// or before picking existed) gets one before its first brief. A failed pick is recorded and the brief goes without.
 async function pickContext(cfg: Config, db: DatabaseSync, job: Job, kind: 'brief' | 'forward', options: ChatOptions): Promise<void> {
   const now = clock(options);
   const current = currentJob(db, job);
   if (current.turn_id !== null || current.ticket === null) return;
   const owner = ticketRow(db, current.ticket);
-  if (!owner.session_id || picked(db, owner.id, owner.session_id) || kind === 'forward' && !briefless(db, owner)) return;
+  if (picked(db, owner.id) || kind === 'forward' && !briefless(db, owner)) return;
   const result = await pick(cfg, db, owner, { ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.providers ? { providers: options.providers } : {}),
     ...(options.signal ? { signal: options.signal } : {}) });
   if (!result) return;
-  fenced(db, job, () => {
-    if (ticketRow(db, owner.id).session_id === owner.session_id) savePick(db, owner.id, owner.session_id!, result, now());
-  }, now);
+  fenced(db, job, () => { if (!picked(db, owner.id)) savePick(db, owner.id, 'start', result, now()); }, now);
 }
 
 export function prepareTurn(cfg: Config, db: DatabaseSync, job: Job, kind: TurnKind, options: ChatOptions = {}): Turn | null {

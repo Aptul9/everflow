@@ -6,6 +6,8 @@ repo: Aptul9/everflow, base main (7cd6498)
 
 # Everflow: related messages from other chats in the chat brief
 
+> **Amended 2026-12-10, after the first deploy.** The pick runs when triage creates or updates a proposed ticket, not at Start: the owner judges a ticket by its card before pressing Start. It is stored per ticket (`ticket_context(ticket, message, picked_at)`), shown on the card, and reused by the brief. Start picks only for a ticket that never had a pick. Sections 3 and 7 below describe the first, per-session version and are superseded on these points.
+
 ## Why
 
 A ticket's chat brief quotes the newest 50 messages of the ticket's own conversations (`ticketMessages`, `TICKET_MESSAGES = 50`, `src/core/tickets.ts`) and nothing from any other conversation. The triggering batch is usually 1-2 messages, so about 48 of the 50 are whatever preceded it in that chat.

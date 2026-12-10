@@ -402,7 +402,9 @@ function finishRules(cfg: Config, db: DatabaseSync, job: Job, offered: OfferedAs
   });
 }
 
-export async function handleTriage(cfg: Config, db: DatabaseSync, job: Job, options: AssessmentOptions & { signal?: AbortSignal } = {}): Promise<void> {
+// onProposal: runs once a decision created or updated a proposed ticket, after the job is complete (the related-messages pick)
+export async function handleTriage(cfg: Config, db: DatabaseSync, job: Job,
+  options: AssessmentOptions & { signal?: AbortSignal; onProposal?: (ticket: number, batch: number) => Promise<void> } = {}): Promise<void> {
   if (job.kind !== 'triage') throw new TypeError('handleTriage requires a triage job');
   if (!cfg.tickets.enabled || options.signal?.aborted) { defer(db, job, utc()); return; }
   const state: { offered: OfferedAssessment | null } = { offered: null };
@@ -414,10 +416,16 @@ export async function handleTriage(cfg: Config, db: DatabaseSync, job: Job, opti
     const decision = await assess(cfg, first.context, first.candidates, first.mode, options.signal, { ...options, db, offer, owned: () => owns(db, job, utc()) });
     const accepted = state.offered;
     if (!accepted) return;
-    complete(db, job, () => {
+    let proposal: number | null = null;
+    const done = complete(db, job, () => {
       assertOffer(cfg, db, job, accepted);
-      applyDecision(db, accepted.scope.batch, decision);
+      const owner = applyDecision(db, accepted.scope.batch, decision);
+      if (owner !== null && db.prepare('SELECT outcome FROM batch WHERE id=?').get(accepted.scope.batch)?.outcome === 'proposed') proposal = owner;
     });
+    if (done && proposal !== null && options.onProposal) {
+      // The decision is committed; nothing after it may fail or retry the job
+      try { await options.onProposal(proposal, accepted.scope.batch); } catch { /* the pick records its own failures */ }
+    }
   } catch (error) {
     if (error instanceof ObsoleteAssessment) {
       if (state.offered) finishRules(cfg, db, job, state.offered);
