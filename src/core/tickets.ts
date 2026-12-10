@@ -232,11 +232,12 @@ export function briefMessages(db: DatabaseSync, ticket: number): { messages: Mes
   return { messages, omitted: all.filter((message) => !shown.has(message.id)).length };
 }
 
-// The messages picked for one chat session, oldest first; none on an instance that never ran the picker
-export function pickedMessages(db: DatabaseSync, ticket: number, session: string | null): RelatedMessage[] {
-  if (!session || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ticket_context'").get()) return [];
+// The messages picked for the ticket, oldest first; none on an instance that never ran the picker
+export function pickedMessages(db: DatabaseSync, ticket: number): RelatedMessage[] {
+  const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ticket_context'").get();
+  if (!table || db.prepare('PRAGMA table_info(ticket_context)').all().some((column) => column.name === 'session_id')) return [];
   return db.prepare(`SELECT m.*,c.title AS conversation_title FROM ticket_context x JOIN message m ON m.id=x.message
-    JOIN conversation c ON c.id=m.conversation WHERE x.ticket=? AND x.session_id=? ORDER BY m.sent_at,m.id`).all(ticket, session) as unknown as RelatedMessage[];
+    JOIN conversation c ON c.id=m.conversation WHERE x.ticket=? ORDER BY m.sent_at,m.id`).all(ticket) as unknown as RelatedMessage[];
 }
 
 // The ticket's own source: its primary and linked conversations and the batches attached to it, oldest first.
@@ -253,7 +254,7 @@ export function detail(db: DatabaseSync, ticket: number) {
   const timeline = (db.prepare('SELECT * FROM timeline WHERE ticket=?').all(ticket) as unknown as TimelineEvent[])
     .sort((a, b) => utc(b.at).localeCompare(utc(a.at)) || b.id - a.id);
   const messages = briefMessages(db, ticket).messages.reverse();
-  const related = pickedMessages(db, ticket, owner.session_id).reverse();
+  const related = pickedMessages(db, ticket).reverse();
   return { ticket: owner, stage: stage(db, ticket), timeline, messages, related,
     refs: db.prepare('SELECT * FROM ticket_ref WHERE ticket=? ORDER BY kind,key,id').all(ticket),
     conversations: db.prepare('SELECT c.*,l.kind,l."by" FROM ticket_conversation l JOIN conversation c ON c.id=l.conversation WHERE l.ticket=? ORDER BY c.id').all(ticket),

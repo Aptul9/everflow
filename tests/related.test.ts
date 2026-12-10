@@ -5,7 +5,10 @@ import { parseCommand } from '../src/cli.ts';
 import * as chat from '../src/core/chat.ts';
 import { loadConfig } from '../src/core/config.ts';
 import { openDb } from '../src/core/db.ts';
-import { conversationClient, pick, picked, PICKS, relatedPool, savePick, searchMessages } from '../src/core/related.ts';
+import { ingest, schedule } from '../src/core/ingest.ts';
+import * as jobs from '../src/core/jobs.ts';
+import { handleTriage } from '../src/core/kb-agent.ts';
+import { conversationClient, pick, picked, pickProposal, PICKS, relatedPool, savePick, searchMessages } from '../src/core/related.ts';
 import { detail, pickedMessages } from '../src/core/tickets.ts';
 import type { Ticket } from '../src/core/tickets.ts';
 import { chatFixture, claimed, proposed } from './chat-support.ts';
@@ -86,11 +89,17 @@ function setup() {
   return { ...files, cfg };
 }
 
-function answering(...texts: (string | number)[]) {
+type Answer = string | number | ((body: Record<string, unknown>) => string);
+// The pool the picker was offered, from its request
+const offeredPool = (body: Record<string, unknown>) => JSON.parse(String((body.messages as { content: string }[])[0]!.content)).pool as { id: number; text: string }[];
+
+function answering(...texts: Answer[]) {
   const calls: { url: string; body: Record<string, unknown> }[] = [];
   const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
-    calls.push({ url: String(url), body: JSON.parse(String(init!.body)) });
-    const next = texts.shift();
+    const body = JSON.parse(String(init!.body)) as Record<string, unknown>;
+    calls.push({ url: String(url), body });
+    const answer = texts.shift();
+    const next = typeof answer === 'function' ? answer(body) : answer;
     if (typeof next === 'number') return new Response('{}', { status: next });
     if (next === undefined) throw new TypeError('fetch failed');
     return new Response(JSON.stringify({ content: [{ type: 'text', text: next }] }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -171,23 +180,81 @@ test('the picker repairs one invalid answer, moves to the next route on a failur
   expect(await pick(cfg, db, ticketRow(db, ticket), { fetch: invalid.fetcher, providers: PROVIDERS })).toMatchObject({ error: expect.stringMatching(/^Invalid answer after repair/) });
 });
 
-test('a pick is stored once per chat session, its marker written on success and on failure', () => {
+test('a ticket keeps its latest pick, shown on the card before any chat; a failed pick keeps the earlier one', () => {
   const { path } = setup();
   using db = openDb(path);
   const { ticket, ids } = world(db);
-  expect(picked(db, ticket, 'ses_one')).toBe(false);
-  savePick(db, ticket, 'ses_one', { ids: [ids.acn, ids.aligned], why: 'context' }, NOW);
-  savePick(db, ticket, 'ses_one', { ids: [ids.long], why: 'second' }, NOW);
-  expect(picked(db, ticket, 'ses_one')).toBe(true);
-  expect(pickedMessages(db, ticket, 'ses_one').map((message) => [message.id, message.conversation_title])).toEqual([[ids.acn, 'DMM - Devops'], [ids.aligned, 'DMM - Devops']]);
-  expect(db.prepare("SELECT kind,actor,body FROM timeline WHERE event_key=?").get(`context:${ticket}:ses_one`)).toEqual({ kind: 'chat', actor: 'picker', body: '2 related messages picked: context' });
-  savePick(db, ticket, 'ses_two', { error: 'Provider p2 HTTP 500' }, NOW);
-  expect(picked(db, ticket, 'ses_two')).toBe(true);
-  expect(pickedMessages(db, ticket, 'ses_two')).toEqual([]);
-  expect(db.prepare("SELECT kind,body FROM timeline WHERE event_key=?").get(`context:${ticket}:ses_two`)).toEqual({ kind: 'failure', body: 'Related messages not picked: Provider p2 HTTP 500' });
-  // The card shows the pick of the ticket's current chat
-  db.prepare("UPDATE ticket SET session_id='ses_one' WHERE id=?").run(ticket);
+  expect(picked(db, ticket)).toBe(false);
+  savePick(db, ticket, 'batch:1', { ids: [ids.acn, ids.aligned], why: 'context' }, NOW);
+  savePick(db, ticket, 'batch:1', { ids: [ids.long], why: 'same input again' }, NOW);
+  expect(picked(db, ticket)).toBe(true);
+  expect(pickedMessages(db, ticket).map((message) => [message.id, message.conversation_title])).toEqual([[ids.acn, 'DMM - Devops'], [ids.aligned, 'DMM - Devops']]);
+  expect(db.prepare('SELECT kind,actor,body FROM timeline WHERE event_key=?').get(`context:${ticket}:batch:1`)).toEqual({ kind: 'chat', actor: 'picker', body: '2 related messages picked: context' });
   expect(detail(db, ticket).related.map((message) => message.id)).toEqual([ids.aligned, ids.acn]);
+  savePick(db, ticket, 'batch:2', { error: 'Provider p2 HTTP 500' }, NOW);
+  expect(db.prepare('SELECT kind,body FROM timeline WHERE event_key=?').get(`context:${ticket}:batch:2`)).toEqual({ kind: 'failure', body: 'Related messages not picked: Provider p2 HTTP 500' });
+  expect(pickedMessages(db, ticket).map((message) => message.id)).toEqual([ids.acn, ids.aligned]);
+  savePick(db, ticket, 'batch:3', { ids: [ids.long], why: 'newer input' }, NOW);
+  expect(pickedMessages(db, ticket).map((message) => message.id)).toEqual([ids.long]);
+});
+
+test('a database from the per-session build keeps its picks as the ticket\'s', () => {
+  const { path } = setup();
+  {
+    using db = openDb(path);
+    db.exec(`DROP TABLE ticket_context; CREATE TABLE ticket_context (ticket INTEGER NOT NULL REFERENCES ticket, session_id TEXT NOT NULL,
+      message INTEGER NOT NULL, picked_at TEXT NOT NULL, PRIMARY KEY (ticket, session_id, message))`);
+    const { ticket, ids } = world(db);
+    db.prepare('INSERT INTO ticket_context VALUES (?,?,?,?)').run(ticket, 'ses_one', ids.acn, NOW);
+    expect(pickedMessages(db, ticket)).toEqual([]);
+  }
+  using db = openDb(path);
+  expect(db.prepare('PRAGMA table_info(ticket_context)').all().map((column) => column.name)).toEqual(['ticket', 'message', 'picked_at']);
+  expect(db.prepare('SELECT COUNT(*) AS n FROM ticket_context').get()!.n).toBe(1);
+});
+
+async function triaged(answers: Answer[]) {
+  const { path, cfg } = setup();
+  cfg.tickets.enabled = true;
+  cfg.triage.providers = ['p1'];
+  const db = openDb(path);
+  const devops = conv(db, 'teamsrelay', 'me@bip.invalid', 'DMM - Devops');
+  const acn = msg(db, devops, '2026-12-09T19:07:00.000000Z', 'non serve chiedere niente ad acn, è roba nostra', { me: true });
+  ingest(db, { source: 'outlook', account: 'me@bip.invalid', conversation_id: 'dm', conversation_title: 'Podda, Davide', message_id: 'ask-1',
+    sender: 'davide.podda@bip.invalid', sender_name: 'Podda, Davide', sender_is_me: false, sent_at: '2026-12-10T09:50:00Z', text: 'i crd deve gestirli acn?' });
+  schedule(db, cfg, NOW);
+  const job = jobs.claim(db, cfg, 'triage-worker', NOW)!;
+  const { calls, fetcher } = answering(...answers);
+  const proposals: number[] = [];
+  await handleTriage(cfg, db, job, { providers: PROVIDERS, fetch: fetcher, onProposal: async (ticket, batch) => {
+    proposals.push(ticket);
+    await pickProposal(cfg, db, ticket, batch, { providers: PROVIDERS, fetch: fetcher });
+  } });
+  return { db, calls, proposals, acn, job };
+}
+
+const triageDecision = (fields: Record<string, unknown> = {}) => JSON.stringify({ on_us: true, reason: 'Davide asks Antonio', action: 'new', ticket: null,
+  title: 'CRD on prod traefik', client: 'bip', summary: 'Davide asks about CRDs', ask: 'ACN or us?', proposal: '1. Answer', kb_notes: [], confidence: 0.9, ...fields });
+
+test('triage picks the related messages as soon as it proposes a ticket, before any Start', async () => {
+  const pickAcn = (body: Record<string, unknown>) => JSON.stringify({ ids: offeredPool(body).filter((m) => m.text.includes('acn')).map((m) => m.id), why: 'ACN already settled' });
+  const f = await triaged([triageDecision(), pickAcn]);
+  using db = f.db;
+  const ticket = Number(db.prepare('SELECT id FROM ticket').get()!.id);
+  expect(db.prepare('SELECT lifecycle,session_id FROM ticket').get()).toEqual({ lifecycle: 'proposed', session_id: null });
+  expect(f.proposals).toEqual([ticket]);
+  expect(f.calls).toHaveLength(2);
+  expect(db.prepare("SELECT state FROM job WHERE kind='triage'").get()!.state).toBe('done');
+  expect(detail(db, ticket).related.map((message) => message.id)).toEqual([f.acn]);
+  expect(db.prepare("SELECT kind,body FROM timeline WHERE actor='picker'").get()).toEqual({ kind: 'chat', body: '1 related message picked: ACN already settled' });
+});
+
+test('a skipped batch gets no pick', async () => {
+  const f = await triaged([triageDecision({ on_us: false, action: 'skip', title: '', client: null })]);
+  using db = f.db;
+  expect(f.proposals).toEqual([]);
+  expect(f.calls).toHaveLength(1);
+  expect(db.prepare('SELECT COUNT(*) AS n FROM ticket_context').get()!.n).toBe(0);
 });
 
 test('search covers the client\'s chats and mail, never another client\'s, and every query word must match', () => {
@@ -236,7 +303,7 @@ test('messages search parses only with a client and positive numbers', () => {
   }
 });
 
-async function started(fetcher: typeof fetch, client = 'bip') {
+async function started(fetcher: typeof fetch, client = 'bip', prepicked = false) {
   const peer = await scriptedPeer();
   const fixture = chatFixture(peer.url);
   fixture.cfg.clients = structuredClone(CLIENTS);
@@ -249,7 +316,8 @@ async function started(fetcher: typeof fetch, client = 'bip') {
   const ask = msg(db, dm, '2026-12-10T09:00:00.000000Z', 'i crd deve gestirli acn?');
   const acn = msg(db, devops, '2026-12-09T19:07:00.000000Z', 'non serve chiedere niente ad acn, è roba nostra', { me: true });
   db.prepare("INSERT INTO ticket_conversation(ticket,conversation,kind,\"by\",created_at) VALUES (?,?,'primary','agent',?)").run(ticket, dm, NOW);
-  input(db, ticket, dm, [ask]);
+  const batch = input(db, ticket, dm, [ask]);
+  if (prepicked) savePick(db, ticket, `batch:${batch}`, { ids: [acn], why: 'picked by triage' }, NOW);
   chat.approve(fixture.cfg, db, ticket, '');
   await chat.startChat(fixture.cfg, db, claimed(db, fixture.cfg), { fetch: fetcher, providers: PROVIDERS });
   return { peer, db, ticket, acn, cfg: fixture.cfg };
@@ -276,8 +344,19 @@ test('a chat start picks once, quotes the related block grouped by chat and name
   expect(text).toMatch(/Conversation \d+ \| teamsrelay \| me@bip\.invalid \| DMM - Devops \| native native-\d+\n\[2026-12-09 19:07Z\] teamsrelay \(Antonio\)\n  non serve chiedere niente ad acn/);
   expect(text.indexOf('Related messages from')).toBeLessThan(text.indexOf('END THIRD-PARTY SOURCE DATA'));
   expect(text).toContain("messages search --client 'bip' --query 'WORDS'");
-  expect(picked(db, f.ticket, String(turn.session_id))).toBe(true);
+  expect(picked(db, f.ticket)).toBe(true);
   expect(detail(db, f.ticket).related.map((message) => message.id)).toEqual([f.acn]);
+});
+
+test('Start reuses the pick triage made and calls no model for it', async () => {
+  const { calls, fetcher } = answering();
+  const f = await started(fetcher, 'bip', true);
+  await using peer = f.peer;
+  using db = f.db;
+  expect(calls).toHaveLength(0);
+  const text = String(db.prepare('SELECT text FROM turn').get()!.text);
+  expect(text).toContain("Related messages from the client's other chats and mail");
+  expect(text).toContain('  non serve chiedere niente ad acn');
 });
 
 test('a failed pick leaves the brief without related messages and the start job done, not parked', async () => {

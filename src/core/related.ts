@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import type { Config } from './config.ts';
+import { transaction } from './db.ts';
 import { routeSchema, triageProviders } from './kb-agent.ts';
 import { clientsFor } from './policy.ts';
 import { modelChoice, triageRoute } from './settings.ts';
@@ -188,24 +189,39 @@ export async function pick(cfg: Config, db: DatabaseSync, ticket: Ticket, option
   }
 }
 
-export function pickKey(ticket: number, session: string): string { return `context:${ticket}:${session}`; }
+// One pick per triage proposal (batch:<id>) and, for a ticket that never had one, at its chat's start (start)
+export function pickKey(ticket: number, key: string): string { return `context:${ticket}:${key}`; }
 
-// Whether this chat session already had its pick, successful or not
-export function picked(db: DatabaseSync, ticket: number, session: string): boolean {
-  return !!db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(pickKey(ticket, session));
+// Whether the ticket ever had a pick, successful or not
+export function picked(db: DatabaseSync, ticket: number): boolean {
+  return !!db.prepare('SELECT 1 FROM timeline WHERE ticket=? AND event_key GLOB ?').get(ticket, `context:${ticket}:*`);
 }
 
-// Stores the pick and its marker; call inside the job's fenced transaction
-export function savePick(db: DatabaseSync, ticket: number, session: string, result: PickResult, at: string): void {
+// Stores the pick and its marker in the caller's transaction. A new pick replaces the ticket's related messages; a failed
+// one keeps those of an earlier pick.
+export function savePick(db: DatabaseSync, ticket: number, key: string, result: PickResult, at: string): void {
   const insert = db.prepare('INSERT INTO timeline(ticket,at,kind,actor,body,event_key) VALUES (?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING');
   if ('error' in result) {
-    insert.run(ticket, at, 'failure', 'picker', `Related messages not picked: ${result.error}`.slice(0, 1_000), pickKey(ticket, session));
+    insert.run(ticket, at, 'failure', 'picker', `Related messages not picked: ${result.error}`.slice(0, 1_000), pickKey(ticket, key));
     return;
   }
-  if (insert.run(ticket, at, 'chat', 'picker', result.ids.length ? `${result.ids.length} related messages picked${result.why ? `: ${result.why}` : ''}`
-    : `No related messages picked${result.why ? `: ${result.why}` : ''}`, pickKey(ticket, session)).changes === 0) return;
-  const row = db.prepare('INSERT OR IGNORE INTO ticket_context(ticket,session_id,message,picked_at) VALUES (?,?,?,?)');
-  for (const id of result.ids) row.run(ticket, session, id, at);
+  if (insert.run(ticket, at, 'chat', 'picker', result.ids.length ? `${result.ids.length} related message${result.ids.length === 1 ? '' : 's'} picked${result.why ? `: ${result.why}` : ''}`
+    : `No related messages picked${result.why ? `: ${result.why}` : ''}`, pickKey(ticket, key)).changes === 0) return;
+  db.prepare('DELETE FROM ticket_context WHERE ticket=?').run(ticket);
+  const row = db.prepare('INSERT OR IGNORE INTO ticket_context(ticket,message,picked_at) VALUES (?,?,?)');
+  for (const id of result.ids) row.run(ticket, id, at);
+}
+
+// After triage created or updated a proposal: pick for it, unless that input was picked for already. Never throws for a
+// provider or answer failure; a cancelled pick stores nothing and the chat's start picks instead.
+export async function pickProposal(cfg: Config, db: DatabaseSync, ticket: number, batch: number, options: PickOptions = {}): Promise<void> {
+  const key = `batch:${batch}`;
+  if (db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(pickKey(ticket, key))) return;
+  const owner = db.prepare('SELECT * FROM ticket WHERE id=?').get(ticket) as unknown as Ticket | undefined;
+  if (!owner || owner.lifecycle !== 'proposed') return;
+  const result = await pick(cfg, db, owner, options);
+  if (!result) return;
+  transaction(db, () => savePick(db, ticket, key, result, utc()));
 }
 
 export const SEARCH = { days: 7, maxDays: 30, limit: 50, maxLimit: 200, scan: 5_000, text: 1_000, words: 10 } as const;

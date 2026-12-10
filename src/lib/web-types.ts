@@ -60,7 +60,7 @@ export interface TicketCard {
   fresh: 'new' | 'updated' | null;
   timeline_revision: string;
   messages: SourceMessage[];
-  // Messages of the client's other chats and mail picked for the chat's brief, newest first; none before the chat starts
+  // Messages of the client's other chats and mail picked when triage proposed the ticket (or at its chat's start), newest first
   related: SourceMessage[];
   refs: Reference[];
 }

@@ -17,6 +17,7 @@ import { ingest, IngestError, retireAccounts, schedule, sourceStart } from './in
 import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, owns, reclaimExpired, startRenewal } from './jobs.ts';
 import type { Job } from './jobs.ts';
 import { handleTriage } from './kb-agent.ts';
+import { pickProposal } from './related.ts';
 import { explainerDue, refreshExplainer } from './explainer.ts';
 import { refreshDue, refreshInitiatives } from './initiatives.ts';
 import { ACCOUNT_CHECK_MS, applyAccounts, nextAccountCheck, readAccounts } from './meridian.ts';
@@ -368,7 +369,11 @@ export async function runJob(cfg: Config, db: DatabaseSync, job: Job, options: C
     }, now);
     return;
   }
-  if (job.kind === 'triage') { await handleTriage(cfg, db, job, { ...options, ...(cfg.triage.provider_config_path ? { providerConfigPath: cfg.triage.provider_config_path } : {}) }); return; }
+  if (job.kind === 'triage') {
+    await handleTriage(cfg, db, job, { ...options, ...(cfg.triage.provider_config_path ? { providerConfigPath: cfg.triage.provider_config_path } : {}),
+      onProposal: (ticket, batch) => pickProposal(cfg, db, ticket, batch, options.signal ? { signal: options.signal } : {}) });
+    return;
+  }
   const chatOptions = { ...options, ...(options.peer || cfg.opencode.timeout_seconds === undefined ? {} : { peer: connect(cfg, { timeoutMs: cfg.opencode.timeout_seconds * 1000 }) }) };
   await ({ start_chat: startChat, forward, collect, sync, archive })[job.kind](cfg, db, job, chatOptions);
 }
