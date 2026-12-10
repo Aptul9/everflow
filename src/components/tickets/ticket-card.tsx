@@ -112,13 +112,14 @@ function Attachment({ item }: { item: SourceMessage['attachments'][number] }) {
   </span>;
 }
 
-export function MessageList({ id, messages }: { id: string; messages: SourceMessage[] }) {
+export function MessageList({ id, messages, label = 'Source messages' }: { id: string; messages: SourceMessage[]; label?: string }) {
   return <ScrollArea id={id} className="rounded-md border bg-muted/40 [&_[data-slot=scroll-area-viewport]]:max-h-72">
-    <ol aria-label="Source messages" className="divide-y">
+    <ol aria-label={label} className="divide-y">
       {messages.map((message) => <li key={message.id} className="space-y-0.5 px-2.5 py-2">
         <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
           <span className="font-medium text-foreground">{message.sender ?? 'Unknown sender'}</span>
           <span className="rounded bg-background px-1 font-mono text-[10px]">{message.source}</span>
+          {message.conversation && <span className="min-w-0 truncate" title={message.conversation}>{message.conversation}</span>}
           <Time value={message.sent_at} />
         </p>
         <p className="text-[13px] whitespace-pre-wrap">{message.text ?? '(no text)'}</p>
@@ -224,6 +225,7 @@ function WhySources({ why }: { why: NonNullable<CardData['why']> }) {
 
 function TicketDetails({ ticket, now, badge }: { ticket: CardData; now: number; badge: string }) {
   const messagesId = useId();
+  const relatedId = useId();
   const timelineId = useId();
   return <Expand label={`Expand ticket #${ticket.id}`} title={ticket.title} meta={<>
     <Badge className={cn('border-transparent px-1.5 text-[11px]', badge)}>{ticket.lifecycle === 'proposed' ? 'Proposed' : ticket.stage}</Badge>
@@ -246,6 +248,9 @@ function TicketDetails({ ticket, now, badge }: { ticket: CardData; now: number; 
     </dl>
     <Notes ticket={ticket} />
     <Section title={`Messages (${ticket.messages.length})`}><MessageList id={messagesId} messages={ticket.messages} /></Section>
+    {ticket.related.length > 0 && <Section title={`Related from other chats (${ticket.related.length})`}>
+      <MessageList id={relatedId} messages={ticket.related} label="Related messages" />
+    </Section>}
     <Section title="Timeline"><Timeline id={timelineId} ticket={ticket.id} revision={ticket.timeline_revision} /></Section>
   </Expand>;
 }
@@ -379,6 +384,10 @@ export function TicketCard(props: {
     </div>
     {(messagesOpen || timelineOpen) && <div className="space-y-2 px-2 pb-2">
       {messagesOpen && <MessageList id={messagesId} messages={ticket.messages} />}
+      {messagesOpen && ticket.related.length > 0 && <>
+        <p className="px-0.5 text-[11px] font-medium text-muted-foreground">Related from other chats ({ticket.related.length})</p>
+        <MessageList id={`${messagesId}-related`} messages={ticket.related} label="Related messages" />
+      </>}
       {timelineOpen && <Timeline id={timelineId} ticket={ticket.id} revision={ticket.timeline_revision} />}
     </div>}
   </article>;

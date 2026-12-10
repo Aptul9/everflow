@@ -25,6 +25,12 @@ const callTable = `CREATE TABLE IF NOT EXISTS call_prep (
   start_at TEXT NOT NULL, end_at TEXT NOT NULL, session_id TEXT, prompt_id TEXT, title TEXT, asking TEXT, error TEXT,
   flagged INTEGER NOT NULL DEFAULT 1 CHECK (flagged IN (0,1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);`;
 
+// Messages of other chats and mail picked as context for a ticket's chat session (core/related.ts); no foreign key to
+// message, so a picked row never blocks message maintenance
+const contextTable = `CREATE TABLE IF NOT EXISTS ticket_context (
+  ticket INTEGER NOT NULL REFERENCES ticket, session_id TEXT NOT NULL, message INTEGER NOT NULL, picked_at TEXT NOT NULL,
+  PRIMARY KEY (ticket, session_id, message));`;
+
 // Per-ticket and per-batch lookups the page state runs on every poll
 const lookupIndexes = `
 CREATE INDEX IF NOT EXISTS message_conversation ON message(conversation);
@@ -310,6 +316,7 @@ export function openDb(path: string): DatabaseSync {
     refineBatch(db);
     db.exec(lookupIndexes);
     db.exec(callTable);
+    db.exec(contextTable);
     refineStageMarks(db);
     db.exec('PRAGMA journal_mode = WAL');
     return db;

@@ -7,7 +7,7 @@ export function card(id: number, fields: Partial<TicketCard> = {}): TicketCard {
     closed_at: null, report: null, report_line: null, session_id: null, chat_running: false, asking: null, chat_waiting_since: null, origin: null, session_title: null, reason: 'Same issue as the open access request', why: null, dismissed_by: null, restorable: false, fresh: null, timeline_revision: 'synthetic-initial-timeline',
     refs: [{ id: 2, kind: 'jira', key: 'OPS-123', url: 'https://example.invalid/browse/OPS-123', seen_in: 'message' }],
     messages: [{ id: 2, source: 'outlook', sender: 'Third party', sent_at: AT, text: 'Newest source message', attachments: [] },
-      { id: 1, source: 'teams', sender: 'Another sender', sent_at: '2026-11-05T06:00:00Z', text: 'Older source message', attachments: [] }], ...fields };
+      { id: 1, source: 'teams', sender: 'Another sender', sent_at: '2026-11-05T06:00:00Z', text: 'Older source message', attachments: [] }], related: [], ...fields };
 }
 
 export function uiState(): OverviewState {

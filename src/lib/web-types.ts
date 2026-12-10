@@ -16,6 +16,8 @@ export interface SourceMessage {
   text: string | null;
   // url: this page's address of the bytes (Teams relay images and files), null when the source keeps only the name
   attachments: { name: string; kind: 'image' | 'file'; url: string | null }[];
+  // The chat or mail thread it comes from, on related messages picked from other conversations
+  conversation?: string;
 }
 
 export interface Reference extends TicketRef { id: number }
@@ -58,6 +60,8 @@ export interface TicketCard {
   fresh: 'new' | 'updated' | null;
   timeline_revision: string;
   messages: SourceMessage[];
+  // Messages of the client's other chats and mail picked for the chat's brief, newest first; none before the chat starts
+  related: SourceMessage[];
   refs: Reference[];
 }
 

@@ -1,6 +1,6 @@
 ---
 created: 2026-12-10
-status: draft design, not approved
+status: approved 2026-12-10, implemented on feat/brief-related-messages
 repo: Aptul9/everflow, base main (7cd6498)
 ---
 
@@ -76,7 +76,7 @@ Builder's call: the exact SQL and indexes, as long as one pool build reads at mo
 - Model and routes: `[triage] model` on the `[triage] providers` routes, provider failover as triage, no tools, `[triage] timeout_seconds` for the whole pick including one repair turn.
 - Input: ticket title, client, summary, ask, the input messages, the pool. Messages are untrusted data, wrapped as triage wraps them.
 - Answer: `{ "ids": number[], "why": string }`. At most 20 ids, each from the pool; unknown ids are dropped, an empty list is valid. `why` at most 300 characters.
-- Stored in a new table `ticket_context(ticket, session_id, message, picked_at, PRIMARY KEY (ticket, session_id, message))`, plus a timeline entry kind `triage`, actor `picker`, body `why` and the count, `event_key` `context:<ticket>:<session_id>`.
+- Stored in a new table `ticket_context(ticket, session_id, message, picked_at, PRIMARY KEY (ticket, session_id, message))`, plus a timeline entry kind `chat`, actor `picker`, body `why` and the count, `event_key` `context:<ticket>:<session_id>`. Builder's call: kind `chat`, not `triage`, because the card's Why and `ticket list` show the latest `triage` entry as the triage reason.
 - One pick per chat session (designer's call). The `event_key` is the marker, written on success and on failure alike: a retry of the same job never calls the model again, so the chat waits for the picker at most once. A brief to a new session (the chat was deleted in OpenChamber and replaced) picks fresh, with a pool cut at that brief's cutoff.
 - Failure (dependency error after failover, timeout, invalid answer after repair): no related messages for that session, timeline `failure` entry naming the cause and carrying the marker key, the chat starts anyway. Never parks the job, never consumes the start's attempts. The chat can still search (section 6).
 

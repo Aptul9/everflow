@@ -204,8 +204,40 @@ export function stageTitle(db: DatabaseSync, ticket: number): string {
   return `[${boardColumn(stage(db, ticket), row.lifecycle)}] #${ticket} ${row.title}`;
 }
 
-// Messages a card shows and a chat brief quotes, newest first kept
-export const TICKET_MESSAGES = 50;
+// What a card shows and a chat brief quotes of the ticket's own source: its newest input messages, and a short stretch of
+// its own chats in the day before them
+export const INPUT_MESSAGES = 30;
+export const STRETCH_MESSAGES = 10;
+const STRETCH_MS = 86_400_000;
+
+// A message of another chat or mail picked for a ticket's chat, with its conversation's title
+export type RelatedMessage = Message & { conversation_title: string | null };
+
+// Oldest first. omitted: the ticket's own messages left out. Without input (a ticket made by hand) the newest own messages stand in.
+export function briefMessages(db: DatabaseSync, ticket: number): { messages: Message[]; omitted: number } {
+  const all = ticketMessages(db, ticket);
+  const input = (db.prepare(`SELECT m.* FROM batch b JOIN message m ON m.batch=b.id
+    WHERE b.ticket=? AND COALESCE(b.outcome,'') NOT IN ('answered','backlog','historical')`).all(ticket) as unknown as Message[])
+    .sort((a, b) => utc(a.sent_at).localeCompare(utc(b.sent_at)) || a.id - b.id).slice(-INPUT_MESSAGES);
+  if (!input.length) {
+    const messages = all.slice(-STRETCH_MESSAGES);
+    return { messages, omitted: all.length - messages.length };
+  }
+  const taken = new Set(input.map((message) => message.id));
+  const first = utc(input[0]!.sent_at);
+  const from = utc(new Date(Date.parse(first) - STRETCH_MS).toISOString());
+  const stretch = all.filter((message) => !taken.has(message.id) && utc(message.sent_at) >= from && utc(message.sent_at) <= first).slice(-STRETCH_MESSAGES);
+  const messages = [...stretch, ...input].sort((a, b) => utc(a.sent_at).localeCompare(utc(b.sent_at)) || a.id - b.id);
+  const shown = new Set(messages.map((message) => message.id));
+  return { messages, omitted: all.filter((message) => !shown.has(message.id)).length };
+}
+
+// The messages picked for one chat session, oldest first; none on an instance that never ran the picker
+export function pickedMessages(db: DatabaseSync, ticket: number, session: string | null): RelatedMessage[] {
+  if (!session || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ticket_context'").get()) return [];
+  return db.prepare(`SELECT m.*,c.title AS conversation_title FROM ticket_context x JOIN message m ON m.id=x.message
+    JOIN conversation c ON c.id=m.conversation WHERE x.ticket=? AND x.session_id=? ORDER BY m.sent_at,m.id`).all(ticket, session) as unknown as RelatedMessage[];
+}
 
 // The ticket's own source: its primary and linked conversations and the batches attached to it, oldest first.
 // A chat it only keeps as context (it was closed, merged or relinked) feeds later tickets, not this one.
@@ -220,8 +252,9 @@ export function detail(db: DatabaseSync, ticket: number) {
   const owner = getTicket(db, ticket);
   const timeline = (db.prepare('SELECT * FROM timeline WHERE ticket=?').all(ticket) as unknown as TimelineEvent[])
     .sort((a, b) => utc(b.at).localeCompare(utc(a.at)) || b.id - a.id);
-  const messages = ticketMessages(db, ticket).slice(-TICKET_MESSAGES).reverse();
-  return { ticket: owner, stage: stage(db, ticket), timeline, messages,
+  const messages = briefMessages(db, ticket).messages.reverse();
+  const related = pickedMessages(db, ticket, owner.session_id).reverse();
+  return { ticket: owner, stage: stage(db, ticket), timeline, messages, related,
     refs: db.prepare('SELECT * FROM ticket_ref WHERE ticket=? ORDER BY kind,key,id').all(ticket),
     conversations: db.prepare('SELECT c.*,l.kind,l."by" FROM ticket_conversation l JOIN conversation c ON c.id=l.conversation WHERE l.ticket=? ORDER BY c.id').all(ticket),
     turns: db.prepare('SELECT * FROM turn WHERE ticket=? ORDER BY id DESC').all(ticket) };
