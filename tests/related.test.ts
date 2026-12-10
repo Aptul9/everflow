@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { parseCommand } from '../src/cli.ts';
@@ -225,7 +226,7 @@ test('search clamps days and limit, caps text and says when the scan cap cut it 
 });
 
 test('messages search parses only with a client and positive numbers', () => {
-  const base = ['--config', 'C:/x/config.toml', '--artifact', 'C:/x/build.json'];
+  const base = ['--config', resolve('config.toml'), '--artifact', resolve('build.json')];
   expect(parseCommand([...base, 'messages', 'search', '--client', 'bip', '--query', 'acn crd', '--days', '3', '--person', 'Podda']))
     .toMatchObject({ name: 'messages search', search: { client: 'bip', query: 'acn crd', days: 3, person: 'Podda' } });
   expect(parseCommand([...base, 'messages', 'search', '--client', 'bip', '--conversation', '9', '--limit', '20']).search).toEqual({ client: 'bip', conversation: 9, limit: 20 });
