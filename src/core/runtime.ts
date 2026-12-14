@@ -20,6 +20,8 @@ import { handleTriage } from './kb-agent.ts';
 import { pickProposal } from './related.ts';
 import { explainerDue, refreshExplainer } from './explainer.ts';
 import { refreshDue, refreshInitiatives } from './initiatives.ts';
+import { localTime, workingDays } from './initiative-state.ts';
+import { expireWaits } from './tickets.ts';
 import { ACCOUNT_CHECK_MS, applyAccounts, nextAccountCheck, readAccounts } from './meridian.ts';
 import { startRetitler, startSessionEvents } from './retitle.ts';
 import { connect } from './opencode.ts';
@@ -337,6 +339,10 @@ export function scheduleMaintenance(db: DatabaseSync, cfg: Config, at?: string):
       }
     }
     enqueue(db, 'purge', `purge:ticket:none:${day}`, {});
+    if (cfg.jobs.wait_days) {
+      const today = localTime(Date.parse(now), cfg.overview.timezone).day;
+      expireWaits(db, (since) => workingDays(since, today) > cfg.jobs.wait_days ? `No answer in ${cfg.jobs.wait_days} working days` : null, now);
+    }
   });
 }
 
