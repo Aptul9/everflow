@@ -64,6 +64,7 @@ heartbeat_seconds = 10
 archive_hours = 24
 reopen_days = 2
 purge_days = 30
+wait_days = 5
 log_max_bytes = 10485760
 log_files = 5
 

@@ -371,3 +371,25 @@ test('heartbeat merges durable store/cutoff metadata and rotating logs never cop
   expect(existsSync(path + '.log.5')).toBe(false);
   expect(readFileSync(path + '.log', 'utf8')).not.toContain('synthetic-token-must-not-appear');
 });
+
+test('maintenance closes a wait past wait_days working days as done, and leaves the rest', () => {
+  const { path, cfg } = fixture();
+  using db = openDb(path);
+  const wait = (reportAt: string, extra = '') => {
+    const id = owner(db, null);
+    db.prepare(`UPDATE ticket SET report='waiting_them',report_line='Bob: AU APIs',report_at=?${extra} WHERE id=?`).run(reportAt, id);
+    return id;
+  };
+  // AT is Friday 2026-11-06: Thursday 10-29 is 6 working days back, Friday 10-30 is 5
+  const old = wait('2026-10-29T12:00:00Z'), edge = wait('2026-10-30T12:00:00Z'), running = wait('2026-10-29T12:00:00Z', `,chat_running_at='${AT}'`);
+  const state = (id: number) => db.prepare('SELECT lifecycle,report,report_line FROM ticket WHERE id=?').get(id);
+  cfg.jobs.wait_days = 0;
+  runtime.scheduleMaintenance(db, cfg, AT);
+  expect(state(old)).toMatchObject({ lifecycle: 'active', report: 'waiting_them' });
+  cfg.jobs.wait_days = 5;
+  runtime.scheduleMaintenance(db, cfg, AT);
+  expect(state(old)).toEqual({ lifecycle: 'done', report: 'done', report_line: 'No answer in 5 working days' });
+  expect(db.prepare("SELECT actor,body FROM timeline WHERE ticket=? AND event_key=?").get(old, `close:ticket:${old}`)).toEqual({ actor: 'agent', body: 'No answer in 5 working days' });
+  expect(state(edge)).toMatchObject({ lifecycle: 'active', report: 'waiting_them' });
+  expect(state(running)).toMatchObject({ lifecycle: 'active', report: 'waiting_them' });
+});
