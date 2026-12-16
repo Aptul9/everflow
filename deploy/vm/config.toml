@@ -65,7 +65,17 @@ account = "a.maritato99@gmail.com"
 self_id = "106667757313110503323"
 
 [sources.gmail]
-enabled = false
+enabled = true
+poll_seconds = 60
+accounts = ["antonio.maritato@itv.com"]
+oe = true
+
+[sources.slack]
+enabled = true
+poll_seconds = 60
+account = "antonio.maritato@itv.com"
+self_id = "U0BRH984NAC"
+workspace = "T0250U10X"
 
 # Clients here: roar (2026-11-15), notarify and npo (2026-11-15); their accounts are off the laptop instance's lists.
 # The relay slots read are those of the Teams relay administrator the endpoint acts for.
@@ -102,6 +112,12 @@ accounts = ["a.maritato99@gmail.com"]
 domains = ["gpi.it"]
 keywords = ["gpi", "hma"]
 directory = "/home/aptul4ever/everflow-chats/gpi"
+
+[clients.itv]
+accounts = ["antonio.maritato@itv.com"]
+domains = ["itv.com"]
+keywords = ["itv"]
+directory = "/home/aptul4ever/everflow-chats/itv"
 
 # Overview page: initiatives summed up from their vault note only when Refresh is pressed, one client at a time.
 # Only listed initiatives run; client also picks the Everflow tickets offered next to the note.
