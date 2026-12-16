@@ -794,7 +794,7 @@ test('triage and chat pick model and effort the same way, triage only among its 
   fireEvent.click(within(triage).getByRole('button', { name: 'Triage model' }));
   const triageModels = await screen.findByRole('listbox', { name: 'Triage model' });
   expect(within(triageModels).getAllByRole('option').map((option) => option.textContent))
-    .toEqual(['Haiku 5.5 #2defaultclaude-haiku-5-5', 'Opus 5.5 #1claude-opus-5-5', 'claude-haiku-5-5claude-haiku-5-5']);
+    .toEqual(['Haiku 5.5 #2defaultclaude-haiku-5-5', 'Opus 5.5 #1claude-opus-5-5', 'Haiku 5.5claude-haiku-5-5']);
   expect(within(triageModels).getAllByRole('presentation').map((group) => group.textContent)).toEqual(['Claude #2 (everbright)', 'second']);
   fireEvent.keyDown(triageModels, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Triage model' })).toBeNull());
