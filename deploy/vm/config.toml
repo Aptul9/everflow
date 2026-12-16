@@ -77,17 +77,17 @@ account = "antonio.maritato@itv.com"
 self_id = "U0BRH984NAC"
 workspace = "T0250U10X"
 
-# Clients here: roar, notarify, npo (2026-11-15), gpi (2026-11-30), itv, serco (2026-12-16); their accounts are off the laptop instance's lists.
+# Clients here: roar, notarify, npo (2026-11-15), gpi (2026-11-30), itv, serco, msc (2026-12-16); their accounts are off the laptop instance's lists.
 # The relay slots read are those of the Teams relay administrator the endpoint acts for.
 [sources.teamsrelay]
 enabled = true
 poll_seconds = 30
-accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com", "antonio.maritato@serco.eu"]
+accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com", "antonio.maritato@serco.eu", "antonio.maritato.consultant@msccruises.com"]
 
 [sources.oemail]
 enabled = true
 poll_seconds = 60
-accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com", "antonio.maritato@serco.eu"]
+accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com", "antonio.maritato@serco.eu", "antonio.maritato.consultant@msccruises.com"]
 
 # Client settings as on the laptop instance; directory = the VM folder their chats open in
 [clients.roar]
@@ -124,6 +124,13 @@ accounts = ["antonio.maritato@serco.eu"]
 domains = ["serco.eu", "serco.com"]
 keywords = ["serco"]
 directory = "/home/aptul4ever/everflow-chats/serco"
+
+[clients.msc]
+accounts = ["antonio.maritato.consultant@msccruises.com", "antonio.maritato@bandpey.com"]
+domains = ["msccruises.com"]
+keywords = ["msc"]
+directory = "/home/aptul4ever/everflow-chats/msc"
+role = "One of the Cyber Security Architects (CSA) at MSC Cruises: reviews project teams' Flows Tables and gives the CSA security position. The CSA queue is shared with Massimo Stillitano, and Simonetta Viola or Simone Fortin assigns each review. His reviews each have a page under 02_Areas/msc/tickets/ and a card on 02_Areas/msc/tickets-board.md: search the vault for the topic before deciding. His work: anything put to him by name, and on his reviews every ask that needs the CSA position, even when sent to all: a new flow or firewall opening, a certificate or access design choice, a Flows Table row, an exception. Not his: reviews with no page under 02_Areas/msc/tickets/, such as Massimo's reviews and escalations, new intake until Simonetta or Simone assigns it to him, and asks to the CSA or Cyber teams as a group (Ciao a tutti, Dear all, DL Requests) for work that is none of his reviews; on his reviews, steps only another team performs with nothing left for CSA, such as signing a certificate or applying a change already approved; Cloud Team, IT Cloud, Defense, Sensible and GRC requests where he is only copied; status updates and chases between other people."
 
 # Overview page: initiatives summed up from their vault note only when Refresh is pressed, one client at a time.
 # Only listed initiatives run; client also picks the Everflow tickets offered next to the note.
