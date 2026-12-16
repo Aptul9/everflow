@@ -77,17 +77,17 @@ account = "antonio.maritato@itv.com"
 self_id = "U0BRH984NAC"
 workspace = "T0250U10X"
 
-# Clients here: roar (2026-11-15), notarify and npo (2026-11-15); their accounts are off the laptop instance's lists.
+# Clients here: roar, notarify, npo (2026-11-15), gpi (2026-11-30), itv, serco (2026-12-16); their accounts are off the laptop instance's lists.
 # The relay slots read are those of the Teams relay administrator the endpoint acts for.
 [sources.teamsrelay]
 enabled = true
 poll_seconds = 30
-accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com"]
+accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com", "antonio.maritato@serco.eu"]
 
 [sources.oemail]
 enabled = true
 poll_seconds = 60
-accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com"]
+accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com", "antonio.maritato@serco.eu"]
 
 # Client settings as on the laptop instance; directory = the VM folder their chats open in
 [clients.roar]
@@ -118,6 +118,12 @@ accounts = ["antonio.maritato@itv.com"]
 domains = ["itv.com"]
 keywords = ["itv"]
 directory = "/home/aptul4ever/everflow-chats/itv"
+
+[clients.serco]
+accounts = ["antonio.maritato@serco.eu"]
+domains = ["serco.eu", "serco.com"]
+keywords = ["serco"]
+directory = "/home/aptul4ever/everflow-chats/serco"
 
 # Overview page: initiatives summed up from their vault note only when Refresh is pressed, one client at a time.
 # Only listed initiatives run; client also picks the Everflow tickets offered next to the note.
