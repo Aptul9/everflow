@@ -107,6 +107,9 @@ test('picker options are fetched only on request, keep the side that worked and 
   expect([noNames.chat.length, noNames.accounts, noNames.error]).toEqual([1, {}, null]);
   const noModels = await modelOptions(cfg, { models: async () => { throw new Error('OpenCode HTTP 503'); }, providers: async () => [] } as never);
   expect([noModels.chat, noModels.error]).toEqual([[], 'Model list: OpenCode HTTP 503']);
+  // OpenCode still loading its providers answers with empty lists: a failure too, so it is fetched again
+  const empty = await modelOptions(cfg, { models: async () => [], providers: async () => [] } as never);
+  expect([empty.chat, empty.error]).toEqual([[], 'Model list: OpenCode returned no models']);
   // A failed list is fetched again a minute later with no page asking; a good one waits for a request
   storeModelOptions(db, { ...noModels, at: AT });
   const later = (seconds: number) => new Date(Date.parse(AT) + seconds * 1000).toISOString();
@@ -120,4 +123,7 @@ test('picker options are fetched only on request, keep the side that worked and 
   const { accounts: _, ...older } = value;
   storeModelOptions(db, older as never);
   expect(readState(db, cfg).models.options).toMatchObject({ accounts: {}, at: null });
+  // So do empty lists a build without the empty-list failure stored as good
+  storeModelOptions(db, { chat: [], accounts: {}, at: AT, error: null });
+  expect(readState(db, cfg).models.options).toMatchObject({ chat: [], at: null });
 });
