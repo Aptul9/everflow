@@ -789,10 +789,12 @@ test('triage and chat pick model and effort the same way, triage only among its 
   expect(within(triage).getByRole('button', { name: 'Triage model' }).textContent).toBe('Haiku 5.5 #2');
   expect(within(triage).getByText(/^Account:/).textContent).toBe('Account: Claude #2 (everbright)');
   expect(within(triage).getByRole('alert').textContent).toBe('Model list: OpenCode HTTP 503');
-  // Only the triage accounts' models, under their account like the chat list; Meridian has no `none` effort
+  // Only the triage accounts' models, under their account like the chat list; Meridian has no `none` effort.
+  // The config model is on every account, also the one whose list OpenCode hides it from
   fireEvent.click(within(triage).getByRole('button', { name: 'Triage model' }));
   const triageModels = await screen.findByRole('listbox', { name: 'Triage model' });
-  expect(within(triageModels).getAllByRole('option').map((option) => option.textContent)).toEqual(['Haiku 5.5 #2defaultclaude-haiku-5-5', 'Opus 5.5 #1claude-opus-5-5']);
+  expect(within(triageModels).getAllByRole('option').map((option) => option.textContent))
+    .toEqual(['Haiku 5.5 #2defaultclaude-haiku-5-5', 'Opus 5.5 #1claude-opus-5-5', 'claude-haiku-5-5claude-haiku-5-5']);
   expect(within(triageModels).getAllByRole('presentation').map((group) => group.textContent)).toEqual(['Claude #2 (everbright)', 'second']);
   fireEvent.keyDown(triageModels, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Triage model' })).toBeNull());
@@ -828,6 +830,23 @@ test('triage and chat pick model and effort the same way, triage only among its 
   fireEvent.click(within(await screen.findByRole('listbox', { name: 'Triage model' })).getByRole('option', { name: /^Opus 5\.5 #1/ }));
   await waitFor(() => expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(String(init!.body))))
     .toEqual([{ key: 'triage.model', value: 'second/claude-opus-5-5' }]));
+});
+
+test('with no model list from OpenCode triage still offers its model on every account', async () => {
+  const state = uiState();
+  state.models.triage_routes = ['first', 'meridian-auto'];
+  state.models.options = { ...state.models.options, accounts: { 'meridian-auto': 'Claude auto (pool)' } };
+  board(state);
+  const triage = screen.getByRole('region', { name: 'Health' }).querySelector<HTMLElement>('[data-node="triage"]')!;
+  fireEvent.click(within(triage).getByRole('button', { name: 'Triage model' }));
+  const models = await screen.findByRole('listbox', { name: 'Triage model' });
+  expect(within(models).getAllByRole('option').map((option) => option.textContent))
+    .toEqual(['claude-haiku-5-5claude-haiku-5-5', 'claude-haiku-5-5defaultclaude-haiku-5-5']);
+  expect(within(models).getAllByRole('presentation').map((group) => group.textContent)).toEqual(['Claude auto (pool)', 'first']);
+  fetcher.mockClear();
+  fireEvent.click(within(models).getAllByRole('option')[0]!);
+  await waitFor(() => expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(String(init!.body))))
+    .toEqual([{ key: 'triage.model', value: 'meridian-auto/claude-haiku-5-5' }]));
 });
 
 test('a batch in triage shows at the top of Needs you before its ticket exists', async () => {

@@ -283,9 +283,14 @@ export function Pipeline({ state, expired = false, pending = new Set(), errors =
     void post('setting:refresh', '/api/setting', { refresh: true }).catch(() => {});
   }, [shown, expired, state.tickets_enabled, options.at, options.requested_at, post]);
   const pickerError = (scope: 'triage' | 'chat' | 'call') => errors[`setting:${scope}.model`] ?? errors[`setting:${scope}.effort`] ?? options.error ?? undefined;
-  // Triage offers the chat models of its own accounts; Meridian takes only the shared effort levels
-  const triageOptions = options.chat.filter((option) => state.models.triage_routes.includes(option.id.slice(0, option.id.indexOf('/'))))
+  // Triage offers the chat models of its own accounts; Meridian takes only the shared effort levels.
+  // Triage calls Meridian without OpenCode, so the config model is offered on every account even where OpenCode hides it or lists nothing.
+  const triageModel = state.models.triage.default_model.slice(state.models.triage.default_model.indexOf('/') + 1);
+  const offered = options.chat.filter((option) => state.models.triage_routes.includes(option.id.slice(0, option.id.indexOf('/'))))
     .map((option) => ({ ...option, efforts: option.efforts.filter((effort) => EFFORTS.includes(effort)) }));
+  const triageOptions = [...offered, ...state.models.triage_routes.map((route) => `${route}/${triageModel}`)
+    .filter((id, index, ids) => ids.indexOf(id) === index && !offered.some((option) => option.id === id))
+    .map((id) => ({ id, name: triageModel, efforts: EFFORTS }))];
   const pickerDisabled = expired || !state.tickets_enabled || [...pending].some((key) => key.startsWith('setting:'));
   const paused = accounts.filter((item) => item.paused);
   const toggle = (source: string, item: Health) => {

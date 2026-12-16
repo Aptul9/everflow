@@ -25,8 +25,9 @@ directory = "/home/aptul4ever/everflow-chats"
 model = "meridian-auto/claude-opus-5-5"
 
 [triage]
-# Routes from ~/.config/opencode/opencode.jsonc, tried in this order: the same priority as Meridian's pool
-providers = ["meridian-notarify", "meridian-roar", "meridian-everbright"]
+# Routes from ~/.config/opencode/opencode.jsonc, tried in this order: the same priority as Meridian's pool.
+# meridian-auto sends no profile, so Meridian picks the account in its own pool order; the page offers it as Haiku auto.
+providers = ["meridian-notarify", "meridian-roar", "meridian-everbright", "meridian-auto"]
 model = "claude-haiku-5-5"
 
 # Overview page reconcile, summaries and ticket proposals: same routes as triage, a stronger model, three calls per initiative on each Refresh

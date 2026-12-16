@@ -344,15 +344,17 @@ export function heartbeat(db: DatabaseSync, metadata: Record<string, unknown>, a
 
 // Picker options: the models OpenChamber offers, for chats and, on the triage accounts, for triage.
 // Provider names tell the accounts apart (Claude #1 (notarify)); without them the page shows provider ids.
+// OpenCode can answer with empty lists and serve the full ones minutes later, so an empty list counts as a failure and is fetched again.
 export async function modelOptions(cfg: Config, peer: Pick<Peer, 'models' | 'providers'> = connect(cfg)) {
   const [chat, providers] = await Promise.allSettled([peer.models(), peer.providers()]);
   const message = (result: PromiseSettledResult<unknown>) => result.status === 'rejected' ? String((result.reason as Error)?.message ?? result.reason).slice(0, 200) : null;
+  const list = chat.status === 'fulfilled' ? chat.value.filter((model) => model.enabled !== false && model.status !== 'deprecated')
+    .map((model) => ({ id: `${model.providerID}/${model.modelID}`, name: model.name, efforts: model.variants.map((variant) => variant.id) }))
+    .sort((a, b) => a.id.localeCompare(b.id)) : [];
   return {
-    chat: chat.status === 'fulfilled' ? chat.value.filter((model) => model.enabled !== false && model.status !== 'deprecated')
-      .map((model) => ({ id: `${model.providerID}/${model.modelID}`, name: model.name, efforts: model.variants.map((variant) => variant.id) }))
-      .sort((a, b) => a.id.localeCompare(b.id)) : [],
+    chat: list,
     accounts: providers.status === 'fulfilled' ? Object.fromEntries(providers.value.map((provider) => [String(provider.id), provider.name])) : {},
-    at: utc(), error: message(chat) && `Model list: ${message(chat)}`,
+    at: utc(), error: message(chat) ? `Model list: ${message(chat)}` : list.length ? null : 'Model list: OpenCode returned no models',
   };
 }
 
