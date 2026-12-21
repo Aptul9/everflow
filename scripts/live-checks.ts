@@ -274,7 +274,7 @@ enabled = ${o.chats}
 
 [triage]
 providers = ["closed-loopback", ${q(TRIAGE_ROUTE)}]
-model = "claude-sonnet-5-6"
+model = "claude-haiku-5-5"
 provider_config_path = "providers.jsonc"
 
 [start]
