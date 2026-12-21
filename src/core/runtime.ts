@@ -323,8 +323,9 @@ export function scheduleMaintenance(db: DatabaseSync, cfg: Config, at?: string):
     for (const row of db.prepare(`SELECT id,lifecycle,archived_at FROM ticket WHERE approved_at IS NOT NULL AND session_id IS NOT NULL
       AND (lifecycle<>'dismissed' OR COALESCE(session_title,'') NOT LIKE '[Skipped]%') ORDER BY id`).all()) {
       const ticket = Number(row.id);
-      if (hasPendingInput(db, ticket)) continue;
-      for (const kind of row.lifecycle === 'dismissed' || row.archived_at ? ['sync'] as const : ['sync', 'archive'] as const) {
+      if (hasPendingInput(db, ticket, -1, true)) continue;
+      // A collector parked on a reply without a valid STATUS leaves the sync on, to read a later STATUS that settles it
+      for (const kind of row.lifecycle === 'dismissed' || row.archived_at || hasPendingInput(db, ticket) ? ['sync'] as const : ['sync', 'archive'] as const) {
         if (db.prepare("SELECT 1 FROM job WHERE kind=? AND ticket=? AND state IN ('queued','running')").get(kind, ticket)) continue;
         const latest = db.prepare("SELECT next_at FROM job WHERE kind=? AND ticket=? AND state='done' ORDER BY updated_at DESC,id DESC LIMIT 1").get(kind, ticket);
         if (latest && utc(String(latest.next_at)) > now) continue;

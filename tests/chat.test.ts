@@ -9,6 +9,7 @@ import { connect } from '../src/core/opencode.ts';
 import { close, dismiss, ownContext, route, stage } from '../src/core/tickets.ts';
 import { ingest, schedule } from '../src/core/ingest.ts';
 import { scheduleMaintenance } from '../src/core/runtime.ts';
+import { syncNow } from '../src/core/retitle.ts';
 import { AT, addBatch, chatFixture, claimed, proposed, reopenByTriage, row } from './chat-support.ts';
 import { remoteSession, scriptedPeer, PEER_AT } from './opencode-support.ts';
 import { snapshot } from './support.ts';
@@ -299,6 +300,72 @@ test('invalid terminal status parks collector, preserves previous report and nev
   expect(row(db, 'job', job.id)).toMatchObject({ state: 'parked', error_class: 'job' });
   expect(row(db, 'ticket', f.ticket)).toMatchObject({ report: 'needs_you', report_line: 'Preserve', report_at: AT });
   expect(peer.calls.filter((call) => call.url.pathname.endsWith('/prompt'))).toHaveLength(1);
+});
+
+test('a later reply with a valid STATUS in the ticket chat settles a collector parked on a reply without one', async () => {
+  const f = await admittedFixture();
+  await using peer = f.peer;
+  using db = f.db;
+  const session = String(f.turn.session_id);
+  db.prepare("UPDATE ticket SET report='needs_you',report_line='Old',report_at=? WHERE id=?").run(AT, f.ticket);
+  peer.finish(session, String(f.turn.prompt_id), 'Did the work, forgot the status line', 'succeeded', undefined, PEER_AT + 1000);
+  const collector = claimed(db, f.cfg);
+  await chat.collect(f.cfg, db, collector);
+  expect(row(db, 'job', collector.id)).toMatchObject({ state: 'parked', last_error: 'Completed assistant output has no valid final STATUS' });
+  expect(stage(db, f.ticket)).toBe('Failed');
+  // The ticket's sync still runs; the reply the collector already reports fails it no second time
+  scheduleMaintenance(db, f.cfg);
+  const sync = Number(db.prepare("SELECT id FROM job WHERE kind='sync' AND ticket=?").get(f.ticket)!.id);
+  expect(db.prepare("SELECT 1 FROM job WHERE kind='archive' AND ticket=?").get(f.ticket)).toBeUndefined();
+  const first = claimed(db, f.cfg);
+  expect(first.id).toBe(sync);
+  await chat.sync(f.cfg, db, first);
+  expect(row(db, 'job', sync)).toMatchObject({ state: 'done', failures: 0 });
+  expect(row(db, 'ticket', f.ticket)).toMatchObject({ report: 'needs_you', report_line: 'Old' });
+  expect(stage(db, f.ticket)).toBe('Failed');
+  // Antonio carries on in the chat and that turn ends with a valid STATUS
+  await connect(f.cfg).prompt(session, 'msg_typed', 'Typed by Antonio');
+  peer.finish(session, 'msg_typed', 'Sent it\nSTATUS: waiting_them | Bob: reply on the rollout', 'succeeded', undefined, PEER_AT + 5000);
+  syncNow(db, f.ticket);
+  const second = claimed(db, f.cfg);
+  expect(second.id).toBe(sync);
+  await chat.sync(f.cfg, db, second);
+  expect(row(db, 'ticket', f.ticket)).toMatchObject({ report: 'waiting_them', report_line: 'Bob: reply on the rollout', report_message_id: 'asst_msg_typed' });
+  expect(row(db, 'job', collector.id).state).toBe('done');
+  expect(row(db, 'batch', f.batch)).toMatchObject({ state: 'done', outcome: 'forwarded' });
+  expect(stage(db, f.ticket)).toBe('Waiting on them');
+  expect(peer.sessions.get(session)!.title).toContain('[Waiting on them]');
+  expect(db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(`settled:collect:${collector.id}`)).toBeTruthy();
+});
+
+test('Retry of a collector parked on a reply without STATUS reads the chat newest reply, and parks again while none has a valid STATUS', async () => {
+  const f = await admittedFixture();
+  await using peer = f.peer;
+  using db = f.db;
+  const session = String(f.turn.session_id);
+  peer.finish(session, String(f.turn.prompt_id), 'No status here', 'succeeded', undefined, PEER_AT + 1000);
+  const collector = claimed(db, f.cfg);
+  await chat.collect(f.cfg, db, collector);
+  expect(row(db, 'job', collector.id).state).toBe('parked');
+  // A later reply without STATUS: still a real failure, now about that reply
+  await connect(f.cfg).prompt(session, 'msg_typed_1', 'First typed turn');
+  peer.finish(session, 'msg_typed_1', 'Still no status', 'succeeded', undefined, PEER_AT + 3000);
+  jobs.retry(db, collector.id);
+  await chat.collect(f.cfg, db, claimed(db, f.cfg));
+  expect(row(db, 'job', collector.id)).toMatchObject({ state: 'parked', last_error: 'Completed assistant output has no valid final STATUS' });
+  expect(JSON.parse(String(row(db, 'job', collector.id).payload)).invalid_result).toMatchObject({ assistant_id: 'asst_msg_typed_1', text: 'Still no status' });
+  expect(stage(db, f.ticket)).toBe('Failed');
+  // A later reply with a valid STATUS: Retry takes it as the ticket's report
+  await connect(f.cfg).prompt(session, 'msg_typed_2', 'Second typed turn');
+  peer.finish(session, 'msg_typed_2', 'Closed it\nSTATUS: needs_you | Approve the reply to Bob', 'succeeded', undefined, PEER_AT + 5000);
+  jobs.retry(db, collector.id);
+  await chat.collect(f.cfg, db, claimed(db, f.cfg));
+  expect(row(db, 'job', collector.id).state).toBe('done');
+  expect(row(db, 'ticket', f.ticket)).toMatchObject({ report: 'needs_you', report_line: 'Approve the reply to Bob', report_message_id: 'asst_msg_typed_2' });
+  expect(row(db, 'turn', Number(f.turn.id))).toMatchObject({ state: 'done', completed_at: '2026-11-06T00:00:01.000000Z' });
+  expect(row(db, 'batch', f.batch).outcome).toBe('forwarded');
+  expect(stage(db, f.ticket)).toBe('Needs you');
+  expect(peer.sessions.get(session)!.title).toContain('[Needs you]');
 });
 
 test('lease loss during rename prevents every local terminal/report/ref/batch/completion effect', async () => {

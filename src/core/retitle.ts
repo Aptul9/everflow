@@ -87,7 +87,7 @@ export function startRetitler(cfg: Config, db: DatabaseSync, options: { log: Log
 /** Makes the ticket's sync due now, so a finished turn's STATUS moves its column without waiting for the interval. */
 export function syncNow(db: DatabaseSync, ticket: number, at = utc()): void {
   transaction(db, () => {
-    if (hasPendingInput(db, ticket)) return;
+    if (hasPendingInput(db, ticket, -1, true)) return;
     const active = db.prepare("SELECT id,state FROM job WHERE kind='sync' AND ticket=? AND state IN ('queued','running')").get(ticket);
     if (active) { if (active.state === 'queued') db.prepare('UPDATE job SET next_at=?,updated_at=? WHERE id=? AND next_at>?').run(at, at, active.id!, at); return; }
     const key = `sync:ticket:${ticket}:${at.slice(0, 10)}`;

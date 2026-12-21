@@ -123,18 +123,24 @@ export function enqueue(db: DatabaseSync, kind: JobKind, key: string, payload: J
   });
 }
 
-function pendingInputSql(ticket: string, except: string): string {
+// A collector parked on a completed reply without a valid STATUS. It holds the ticket's input but not its sync, which reads
+// the chat on: a later reply with a valid STATUS settles it (chat.ts finishReport)
+const unreadReport = (job: string) => `(${job}.kind='collect' AND ${job}.state='parked' AND json_type(${job}.payload,'$.invalid_result')='object')`;
+
+// reading: SQL condition under which an unread-report collector does not count, true for a sync
+function pendingInputSql(ticket: string, except: string, reading = '0'): string {
   return `(EXISTS (SELECT 1 FROM job input WHERE input.ticket=${ticket} AND input.id<>${except}
       AND input.kind IN ('triage','start_chat','forward','collect')
-      AND (input.state IN ('queued','running','parked') OR input.reserved_at IS NOT NULL AND input.turn_id IS NULL))
+      AND (input.state IN ('queued','running','parked') OR input.reserved_at IS NOT NULL AND input.turn_id IS NULL)
+      AND NOT (${reading} AND ${unreadReport('input')}))
     OR EXISTS (SELECT 1 FROM turn WHERE ticket=${ticket} AND state IN ('prepared','admitted','running'))
     OR EXISTS (SELECT 1 FROM batch WHERE ticket=${ticket} AND state IN ('pending','prepared','delivered'))
     OR EXISTS (SELECT 1 FROM message m JOIN ticket_conversation l ON l.conversation=m.conversation
       WHERE l.ticket=${ticket} AND l.kind IN ('primary','linked') AND m.batch IS NULL))`;
 }
 
-export function hasPendingInput(db: DatabaseSync, ticket: number, except = -1): boolean {
-  return db.prepare(`SELECT 1 WHERE ${pendingInputSql('$ticket', '$except')}`).get({ ticket, except }) !== undefined;
+export function hasPendingInput(db: DatabaseSync, ticket: number, except = -1, reading = false): boolean {
+  return db.prepare(`SELECT 1 WHERE ${pendingInputSql('$ticket', '$except', reading ? '1' : '0')}`).get({ ticket, except }) !== undefined;
 }
 
 export function reclaimExpired(db: DatabaseSync, at?: string): void {
@@ -158,13 +164,14 @@ export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string,
       AND NOT EXISTS (SELECT 1 FROM ordered earlier WHERE earlier.ticket=j.ticket
         AND (earlier.fifo<j.fifo OR earlier.fifo=j.fifo AND earlier.id<j.id)
         AND earlier.state IN ('queued','running','parked')
+        AND NOT (j.kind='sync' AND ${unreadReport('earlier')})
         ${options.runtime ? "AND (earlier.kind NOT IN ('sync','archive','purge') OR earlier.state='running')" : ''})
       AND (j.kind<>'triage' OR ?<?)
       AND (j.kind NOT IN ('start_chat','forward') OR j.reserved_at IS NOT NULL OR j.turn_id IS NOT NULL OR ?<? OR json_extract(j.payload,'$.force')=1)
       AND (j.kind NOT IN ('sync','archive','purge') OR ?<?)
       ${options.runtime ? `AND (j.kind<>'triage' OR ?=1)
         AND (j.kind NOT IN ('start_chat','forward') OR j.turn_id IS NOT NULL OR j.reserved_at IS NOT NULL OR ?=1 OR json_extract(j.payload,'$.force')=1 AND ?=1)
-        AND (j.kind NOT IN ('sync','archive','purge') OR j.ticket IS NULL OR NOT ${pendingInputSql('j.ticket', 'j.id')})` : ''}
+        AND (j.kind NOT IN ('sync','archive','purge') OR j.ticket IS NULL OR NOT ${pendingInputSql('j.ticket', 'j.id', "j.kind='sync'")})` : ''}
       ORDER BY j.fifo,j.id LIMIT 1`).get(now, triage, cfg.jobs.triage_concurrency, slots, cfg.jobs.turn_concurrency, maintenance, cfg.jobs.maintenance_concurrency,
         ...(options.runtime ? [Number(cfg.tickets.enabled), Number(cfg.tickets.enabled && cfg.chats.enabled && options.inputReady !== false),
           Number(cfg.tickets.enabled && cfg.chats.enabled)] : []));
