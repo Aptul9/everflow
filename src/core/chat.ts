@@ -482,7 +482,30 @@ function projectedTitle(db: DatabaseSync, job: Job, pending: PendingReport): str
   const lifecycle = !apply ? owner.lifecycle : report === 'done' ? 'done' : closedTicket(owner) ? 'active' : owner.lifecycle;
   const tail = ids(currentJob(db, job).payload.pending_batch_ids);
   return `[${boardColumn(stage(db, owner.id, { exclude_job: job.id, ...(pending.turn === null ? {} : { exclude_turn: pending.turn }),
-    report, lifecycle, pending: lifecycle === 'active' && tail.length > 0 }), lifecycle)}] #${owner.id} ${owner.title}`;
+    report, lifecycle, pending: lifecycle === 'active' && tail.length > 0, settled: unreadBefore(db, pending).map((parked) => parked.id) }), lifecycle)}] #${owner.id} ${owner.title}`;
+}
+
+// Collectors of the same chat parked on a reply without a valid STATUS that completed before this report's reply
+function unreadBefore(db: DatabaseSync, pending: PendingReport): Job[] {
+  return db.prepare(`SELECT j.* FROM job j JOIN turn t ON t.id=json_extract(j.payload,'$.turn') WHERE j.ticket=? AND j.kind='collect'
+    AND j.state='parked' AND json_type(j.payload,'$.invalid_result')='object' AND t.session_id=?
+    AND json_extract(j.payload,'$.invalid_result.completed_at')<? ORDER BY j.id`).all(pending.ticket, pending.session_id, pending.result.completed_at)
+    .map((row) => ({ ...row, payload: JSON.parse(String(row.payload)) }) as unknown as Job);
+}
+
+// A later reply's STATUS settles a collector whose reply had none: its input was read, so its batches count as forwarded
+// and the input queued behind it goes on
+function settleUnread(cfg: Config, db: DatabaseSync, job: Job, ticket: number, now: () => string): void {
+  const turn = turnRow(db, Number(job.payload.turn));
+  for (const batch of turn.batch_ids) db.prepare("UPDATE batch SET outcome='forwarded' WHERE id=? AND outcome='report_error'").run(batch);
+  tailJob(cfg, db, job, ticket, now);
+  timeline(db, ticket, now(), 'chat', `Input ${turn.prompt_id} ended without a valid STATUS; a later reply's STATUS settles it`, `settled:collect:${job.id}`);
+}
+
+// The reply a parked collector already reports as having no valid STATUS fails no sync on top of it
+function reportedUnread(db: DatabaseSync, ticket: number, result: TurnDetail | null): boolean {
+  return !!result?.assistant_id && !!db.prepare(`SELECT 1 FROM job WHERE ticket=? AND kind='collect' AND state='parked'
+    AND json_extract(payload,'$.invalid_result.assistant_id')=?`).get(ticket, result.assistant_id);
 }
 
 function savePending(db: DatabaseSync, job: Job, field: string, value: unknown, now: () => string): boolean {
@@ -555,10 +578,16 @@ async function finishReport(cfg: Config, db: DatabaseSync, job: Job, pending: Pe
       if (!health || health.state === 'ok' || utc(String(health.since)) <= at) healthOk(db, 'opencode:execution', now());
     }
     db.prepare('UPDATE ticket SET session_title=? WHERE id=?').run(actual.title ?? pending.title, owner.id);
+    for (const parked of unreadBefore(db, pending)) {
+      settleUnread(cfg, db, parked, owner.id, now);
+      db.prepare("UPDATE job SET state='done',updated_at=? WHERE id=? AND state='parked'").run(now(), parked.id);
+    }
     if (collector && pending.turn !== null) {
       finishBatches(db, turnRow(db, pending.turn), pending.result, 'forwarded');
       tailJob(cfg, db, job, pending.ticket, now);
     } else {
+      // A retried collector settled by a later reply of its chat
+      if (collector) settleUnread(cfg, db, currentJob(db, job), owner.id, now);
       const payload = { ...currentJob(db, job).payload };
       if (global) {
         const reports = { ...payload.pending_reports as Record<string, PendingReport> };
@@ -673,7 +702,12 @@ export async function collect(cfg: Config, db: DatabaseSync, job: Job, options: 
       return;
     }
     const peer = options.peer ?? connect(cfg);
-    let result: Completion = await peer.turnDetail(turn.session_id, turn.prompt_id, options.signal);
+    // Retried after its reply had no valid STATUS: the chat's newest completed reply is read, which may be a later turn
+    // Antonio typed in the chat. One that did not succeed leaves the stored reply to be read again.
+    const unread = turn.state === 'done' && typeof current.payload.invalid_result === 'object';
+    const latest = unread ? await peer.latestReport(turn.session_id, options.signal) : null;
+    const later = latest?.outcome === 'succeeded' && latest.assistant_id !== (current.payload.invalid_result as TurnDetail).assistant_id ? latest : null;
+    let result: Completion = later ?? await peer.turnDetail(turn.session_id, turn.prompt_id, options.signal);
     // Antonio answered while the input waited in the chat's queue: it is withdrawn before the chat reads it. Taken by the chat
     // meanwhile, it is collected as usual
     if (result.state === 'waiting' && answered(db, turn)) {
@@ -719,13 +753,13 @@ export async function collect(cfg: Config, db: DatabaseSync, job: Job, options: 
     try { status = parseStatus(result.text); completionAt(result); }
     catch (error) {
       failed(cfg, db, job, error, options, () => {
-        finishBatches(db, turn, result, 'report_error');
+        if (!later) finishBatches(db, turn, result, 'report_error');
         const saved = currentJob(db, job);
         db.prepare('UPDATE job SET payload=? WHERE id=?').run(JSON.stringify({ ...saved.payload, invalid_result: result }), job.id);
       });
       return;
     }
-    await finishReport(cfg, db, job, { ticket: turn.ticket, session_id: turn.session_id, turn: turn.id,
+    await finishReport(cfg, db, job, { ticket: turn.ticket, session_id: turn.session_id, turn: later ? null : turn.id,
       result: result as TurnDetail, status, title: '', baseline: { report_message_id: owner.report_message_id, report_at: owner.report_at } }, { ...options, peer }, true);
   } catch (error) { failed(cfg, db, job, error, options); }
 }
@@ -842,8 +876,8 @@ async function globalSync(cfg: Config, db: DatabaseSync, job: Job, peer: Peer, o
         const baseline = { report_message_id: owner.report_message_id, report_at: owner.report_at };
         const result = await peer.latestReport(owner.session_id, options.signal);
         let status: PendingReport['status'] | undefined;
-        // A reply without a valid STATUS still fails this ticket's sync, after its title is aligned
-        try { if (result) status = parseStatus(result.text); } catch (error) { invalid = error; }
+        // A reply without a valid STATUS still fails this ticket's sync, after its title is aligned, unless a parked collector reports it
+        try { if (result) status = parseStatus(result.text); } catch (error) { if (!reportedUnread(db, ticket, result)) invalid = error; }
         if (result && status && !await finishReport(cfg, db, job, { ticket, session_id: owner.session_id, turn: null, result,
           status, title: '', baseline }, { ...options, peer }, false)) return;
       }
@@ -896,8 +930,8 @@ export async function sync(cfg: Config, db: DatabaseSync, job: Job, options: Cha
           const baseline = { report_message_id: snapshot.report_message_id, report_at: snapshot.report_at };
           const result = await peer.latestReport(owner.session_id!, options.signal);
           let status: PendingReport['status'] | undefined, invalid: unknown;
-          // A reply without a valid STATUS still fails this sync, after the title is aligned
-          try { if (result) status = parseStatus(result.text); } catch (error) { invalid = error; }
+          // A reply without a valid STATUS still fails this sync, after the title is aligned, unless a parked collector reports it
+          try { if (result) status = parseStatus(result.text); } catch (error) { if (!reportedUnread(db, owner.id, result)) invalid = error; }
           if (result && status && !await finishReport(cfg, db, job, { ticket: owner.id, session_id: owner.session_id!, turn: null, result, status, title: '', baseline }, { ...options, peer }, false)) return;
           if (!await alignTitle(db, job, owner.id, peer, options)) return;
           if (invalid && ticketRow(db, owner.id).lifecycle !== 'dismissed') throw invalid;

@@ -176,10 +176,13 @@ function messageVersion(message: Message): string {
     message.sent_at, message.text, message.attachments, message.ref, message.stored_at])).digest('hex');
 }
 
-export function stage(db: DatabaseSync, ticket: number, projection: { exclude_job?: number; exclude_turn?: number; report?: Report | null; lifecycle?: Lifecycle; pending?: boolean } = {}): Stage {
+// settled: parked jobs a report being written resolves
+export function stage(db: DatabaseSync, ticket: number, projection: { exclude_job?: number; exclude_turn?: number; report?: Report | null; lifecycle?: Lifecycle; pending?: boolean;
+  settled?: readonly number[] } = {}): Stage {
   const row = { ...getTicket(db, ticket), ...(projection.report !== undefined ? { report: projection.report } : {}),
     ...(projection.lifecycle ? { lifecycle: projection.lifecycle } : {}) };
-  if (db.prepare("SELECT 1 FROM job WHERE ticket=? AND state='parked' AND id<>?").get(ticket, projection.exclude_job ?? -1)) return 'Failed';
+  if (db.prepare("SELECT 1 FROM job WHERE ticket=? AND state='parked' AND id NOT IN (SELECT value FROM json_each(?))")
+    .get(ticket, JSON.stringify([projection.exclude_job ?? -1, ...projection.settled ?? []]))) return 'Failed';
   // A chat waiting on Antonio (its question, a permission, a page) runs nowhere until he replies
   if (row.lifecycle === 'active' && row.asking && projection.report === undefined) return 'Needs you';
   if (row.lifecycle === 'active' && row.chat_running_at && projection.report === undefined) return 'Working';
