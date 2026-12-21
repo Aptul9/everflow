@@ -264,7 +264,7 @@ path = ${q(VAULT.replaceAll('\\', '/'))}
 [opencode]
 url = ""
 directory = "sessions"
-model = "meridian-everbright/claude-opus-5-5"
+model = "meridian-everbright/claude-opus-5-6"
 
 [tickets]
 enabled = ${o.tickets}
@@ -274,7 +274,7 @@ enabled = ${o.chats}
 
 [triage]
 providers = ["closed-loopback", ${q(TRIAGE_ROUTE)}]
-model = "claude-haiku-5-5"
+model = "claude-sonnet-5-6"
 provider_config_path = "providers.jsonc"
 
 [start]
