@@ -464,6 +464,33 @@ test('a same-day close keeps input its chat never saw: triage judges it against 
   expect(JSON.parse(String(db.prepare('SELECT payload FROM job WHERE id=?').get(scheduled[0]!)!.payload)).batch_ids).toEqual([missed]);
 });
 
+test.each(['closed ticket', 'new ticket'])('input whose queued triage a close cancelled is triaged again: %s owns the conversation', (now) => {
+  const { path, cfg } = fixture();
+  using db = openDb(path);
+  const seen = batch(db, { conversation_id: 'chat' });
+  const owner = chatTicket(db, seen);
+  api.route(db, seen, AT);
+  db.prepare("UPDATE batch SET state='done',outcome='forwarded' WHERE id=?").run(seen);
+  vi.setSystemTime(new Date('2026-11-06T09:03:00Z'));
+  const missed = batch(db, { conversation_id: 'chat', message_id: 'before-close' });
+  const [first] = ingestApi.schedule(db, cfg, '2026-11-06T09:03:00Z');
+  api.close(db, owner, 'Chat closed it', '2026-11-06T09:05:00Z');
+  expect(db.prepare('SELECT state FROM job WHERE id=?').get(first!)!.state).toBe('cancelled');
+  let target = owner;
+  if (now === 'new ticket') {
+    target = ticket(db);
+    db.prepare("UPDATE ticket_conversation SET kind='context' WHERE ticket=?").run(owner);
+    link(db, target, conversation(db, missed));
+  }
+  vi.setSystemTime(new Date('2026-11-06T09:06:00Z'));
+  const again = ingestApi.schedule(db, cfg, '2026-11-06T09:06:00Z');
+  expect(again).toHaveLength(1);
+  const job = db.prepare('SELECT state,ticket,payload FROM job WHERE id=?').get(again[0]!)!;
+  expect(job).toMatchObject({ state: 'queued', ticket: target });
+  expect(JSON.parse(String(job.payload))).toMatchObject({ batch: missed, mode: now === 'new ticket' ? 'update' : 'reopen' });
+  expect(ingestApi.schedule(db, cfg, '2026-11-06T09:07:00Z')).toEqual([]);
+});
+
 test('a close keeps dropping unseen input of an earlier day, of a dismissed ticket and input a chat input already carried', () => {
   const { path, cfg } = fixture();
   using db = openDb(path);
