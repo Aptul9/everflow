@@ -28,6 +28,8 @@ const jobs = z.strictObject({
   archive_hours: positive.default(24),
   reopen_days: nonnegative.default(2),
   purge_days: positive.default(30),
+  // Working days a ticket stays in Waiting on them before it closes as done; 0 keeps it there
+  wait_days: nonnegative.default(5),
   log_max_bytes: positive.default(10485760),
   log_files: positive.default(5),
 }).refine((value) => value.renew_seconds < value.lease_seconds, {

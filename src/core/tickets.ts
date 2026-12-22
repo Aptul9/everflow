@@ -1104,6 +1104,24 @@ export function waitAnswered(db: DatabaseSync, ticket: number, line: string, key
   });
 }
 
+// A ticket in Waiting on them past its limit closes as done. since: the day of its waiting report, as the Overview map
+// counts it; overdue decides on that day. A late answer reopens it through triage within reopen_days.
+export function expireWaits(db: DatabaseSync, overdue: (since: string) => string | null, at?: string): number[] {
+  return transaction(db, () => {
+    const now = utc(at);
+    const expired: number[] = [];
+    for (const row of db.prepare(`SELECT id,COALESCE(report_at,last_activity_at,created_at) AS at FROM ticket
+      WHERE lifecycle='active' AND report='waiting_them' AND merged_into IS NULL ORDER BY id`).all()) {
+      const ticket = Number(row.id);
+      const reason = overdue(String(row.at).slice(0, 10));
+      if (!reason || stage(db, ticket) !== 'Waiting on them') continue;
+      finishTicket(db, ticket, 'done', reason, now, 'agent');
+      expired.push(ticket);
+    }
+    return expired;
+  });
+}
+
 // Reason of the dismissals made when Antonio's own reply settled a proposed ticket (no longer automatic); kept out of triage feedback
 export const ANSWERED_MYSELF = 'Answered myself in the source chat';
 
