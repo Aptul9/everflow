@@ -63,8 +63,8 @@ function put(db: DatabaseSync, key: string, value: string, at?: string): void {
 export function readModelOptions(db: DatabaseSync): ModelOptions {
   const stored = json<Omit<ModelOptions, 'requested_at'>>(db, 'options.models');
   const requested = db.prepare("SELECT value FROM setting WHERE key='options.requested'").get();
-  // Lists stored before account names existed count as stale, so the page asks for new ones
-  return { chat: stored?.chat ?? [], accounts: stored?.accounts ?? {}, at: stored?.accounts ? stored.at : null,
+  // Lists stored before account names existed, or stored empty, count as stale, so the page asks for new ones
+  return { chat: stored?.chat ?? [], accounts: stored?.accounts ?? {}, at: stored?.accounts && stored.chat?.length ? stored.at : null,
     error: stored?.error ?? null, requested_at: requested ? String(requested.value) : null };
 }
 

@@ -264,7 +264,7 @@ path = ${q(VAULT.replaceAll('\\', '/'))}
 [opencode]
 url = ""
 directory = "sessions"
-model = "meridian-everbright/claude-opus-5-5"
+model = "meridian-everbright/claude-opus-5-6"
 
 [tickets]
 enabled = ${o.tickets}

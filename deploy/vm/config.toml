@@ -22,16 +22,17 @@ openchamber_port = 3000
 directory = "/home/aptul4ever/everflow-chats"
 # Default for new chats: the pool provider, which carries no x-meridian-profile, so Meridian routes it by its priority order
 # (MERIDIAN_PROFILE_ORDER in the instructions repo setup/oracle-vm/meridian.service). A chat picked onto one account moves here on a limit.
-model = "meridian-auto/claude-opus-5-5"
+model = "meridian-auto/claude-opus-5-6"
 
 [triage]
-# Routes from ~/.config/opencode/opencode.jsonc, tried in this order: the same priority as Meridian's pool
-providers = ["meridian-notarify", "meridian-roar", "meridian-everbright"]
+# Routes from ~/.config/opencode/opencode.jsonc, tried in this order: the same priority as Meridian's pool.
+# meridian-auto sends no profile, so Meridian picks the account in its own pool order; the page offers it as Haiku auto.
+providers = ["meridian-notarify", "meridian-roar", "meridian-everbright", "meridian-auto"]
 model = "claude-haiku-5-5"
 
 # Overview page reconcile, summaries and ticket proposals: same routes as triage, a stronger model, three calls per initiative on each Refresh
 [overview]
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 
 [start]
 lookback_minutes = 0
@@ -66,7 +67,7 @@ self_id = "106667757313110503323"
 [sources.gmail]
 enabled = false
 
-# Clients here: roar (2026-11-15), notarify and npo (2026-11-15); their accounts are off the laptop instance's lists.
+# Clients here: roar (2026-11-15), notarify and npo (2026-11-15), gpi (2026-11-30); their accounts are off the laptop instance's lists.
 # The relay slots read are those of the Teams relay administrator the endpoint acts for.
 [sources.teamsrelay]
 enabled = true
@@ -92,6 +93,7 @@ keywords = ["notarify", "notaridrive", "coin"]
 directory = "/home/aptul4ever/everflow-chats/notarify"
 
 [clients.npo]
+accounts = ["antonio.maritato@nposervices.com"]
 domains = ["nposervices.com", "iveco.com"]
 keywords = ["npo", "iveco"]
 directory = "/home/aptul4ever/everflow-chats/npo"
@@ -101,6 +103,71 @@ accounts = ["a.maritato99@gmail.com"]
 domains = ["gpi.it"]
 keywords = ["gpi", "hma"]
 directory = "/home/aptul4ever/everflow-chats/gpi"
+
+# Calendar mapping only for prepared calls: their accounts are in no [sources.*] list and they have no domains, so they claim no mail here.
+[clients.msc]
+accounts = ["antonio.maritato.consultant@msccruises.com", "antonio.maritato@bandpey.com"]
+keywords = ["msc"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+role = "One of the Cyber Security Architects (CSA) at MSC Cruises: reviews project teams' Flows Tables and gives the CSA security position. The CSA queue is shared with Massimo Stillitano, and Simonetta Viola or Simone Fortin assigns each review. His reviews each have a page under 02_Areas/msc/tickets/ and a card on 02_Areas/msc/tickets-board.md: search the vault for the topic before deciding. His work: anything put to him by name, and on his reviews every ask that needs the CSA position, even when sent to all: a new flow or firewall opening, a certificate or access design choice, a Flows Table row, an exception. Not his: reviews with no page under 02_Areas/msc/tickets/, such as Massimo's reviews and escalations, new intake until Simonetta or Simone assigns it to him, and asks to the CSA or Cyber teams as a group (Ciao a tutti, Dear all, DL Requests) for work that is none of his reviews; on his reviews, steps only another team performs with nothing left for CSA, such as signing a certificate or applying a change already approved; Cloud Team, IT Cloud, Defense, Sensible and GRC requests where he is only copied; status updates and chases between other people."
+
+[clients.serco]
+accounts = ["antonio.maritato@serco.eu"]
+keywords = ["serco"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.avvale]
+accounts = ["antonio.maritato@avvale.com"]
+keywords = ["avvale", "ariston"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.bip]
+accounts = ["antonio.maritato@bip-group.com"]
+keywords = ["bip", "dmm", "snam"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.vection]
+accounts = ["antonio.maritato@ext.vection-technologies.com"]
+keywords = ["vection", "prysman"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.cgm]
+accounts = ["antonio.maritato@partner.cgm.com"]
+keywords = ["cgm"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.zurich]
+keywords = ["zurich"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.agap2]
+keywords = ["agap2", "sisal"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.aubay]
+keywords = ["aubay"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.fincons]
+keywords = ["fincons"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.tesco]
+keywords = ["tesco"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.itv]
+accounts = ["antonio.maritato@itv.com"]
+keywords = ["itv"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[clients.tecnomat]
+accounts = ["antonio.maritato@ext.tecnomat.it"]
+keywords = ["tecnomat"]
+directory = "/home/aptul4ever/everflow-chats/calls"
+
+[calls]
+enabled = true
 
 # Overview page: initiatives summed up from their vault note only when Refresh is pressed, one client at a time.
 # Only listed initiatives run; client also picks the Everflow tickets offered next to the note.

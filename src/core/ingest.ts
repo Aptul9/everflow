@@ -284,7 +284,11 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
       if (routed.mode === 'closed' || routed.mode === 'forward') continue;
       // A follow-up is judged once the chat's current input is through, against its latest report
       if (routed.mode === 'follow' && inputChain(db, routed.ticket!)) continue;
-      scheduled.add(enqueue(db, 'triage', `triage:batch:${id}`, assessmentPayload(db, cfg, id, routed, now), routed.ticket ?? undefined));
+      // A close or correction cancelled the batch's triage and left its input pending: that job's key stays with it
+      const key = `triage:batch:${id}`;
+      const cancelled = db.prepare("SELECT 1 FROM job WHERE key=? AND state='cancelled'").get(key) !== undefined;
+      const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM job').get()!.seq);
+      scheduled.add(enqueue(db, 'triage', cancelled ? `${key}:${seq}` : key, assessmentPayload(db, cfg, id, routed, now), routed.ticket ?? undefined));
       db.prepare("UPDATE batch SET outcome='triage' WHERE id=?").run(id);
     }
     if (cfg.chats.enabled) {

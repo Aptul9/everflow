@@ -18,7 +18,7 @@ path = "C:/Users/Antonio/OneDrive/Documenti/Vault"
 # `opencode serve` with basic auth, password from EVERFLOW_OPENCODE_PASSWORD.
 url = ""
 directory = "C:/Users/Antonio/OneDrive/Documenti/Vault"
-model = "meridian-everbright/claude-opus-5-5"
+model = "meridian-everbright/claude-opus-5-6"
 
 [triage]
 # opencode provider ids, tried in order on a rate limit: base URL, key and headers are read from
