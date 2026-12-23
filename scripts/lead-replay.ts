@@ -70,6 +70,11 @@ async function prepare(): Promise<void> {
       db.prepare(`UPDATE batch SET ticket=NULL WHERE ticket IN (${later})`).run({ from });
       db.prepare("UPDATE batch SET state='done',done_at=COALESCE(done_at,created_at) WHERE state<>'done'").run();
       db.prepare('UPDATE message SET batch=NULL WHERE batch NOT IN (SELECT id FROM batch)').run();
+      // Earlier messages whose batch was made in the replayed days are history, not new input
+      for (const row of db.prepare('SELECT DISTINCT conversation FROM message WHERE batch IS NULL').all()) {
+        const batch = db.prepare("INSERT INTO batch(conversation,state,created_at,done_at,outcome,cleared_at) VALUES (?,'done',?,?,'historical',?)").run(row.conversation!, from, from, from).lastInsertRowid;
+        db.prepare('UPDATE message SET batch=? WHERE conversation=? AND batch IS NULL').run(batch, row.conversation!);
+      }
       db.prepare(`UPDATE ticket SET maybe_ticket=NULL WHERE maybe_ticket IN (${later})`).run({ from });
       db.prepare('DELETE FROM ticket WHERE created_at>=?').run(from);
       db.prepare(`UPDATE ticket SET lifecycle=CASE WHEN approved_at IS NOT NULL AND approved_at<$from THEN 'active' ELSE 'proposed' END,closed_at=NULL,merged_into=NULL,cleared_at=NULL
