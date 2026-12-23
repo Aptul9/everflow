@@ -23,6 +23,14 @@ Commands:
   ticket relink CONVERSATION_ID TARGET_ID
   ticket close ID [--reason TEXT]
   messages search --client NAME [--query WORDS] [--person NAME] [--conversation ID] [--days N] [--limit N]
+  lead jobs --client NAME
+  lead assign ID --client NAME --messages ID,ID [--note TEXT] [--urgent]
+  lead open --client NAME --messages ID,ID --title TEXT --summary TEXT --ask TEXT [--note TEXT] [--related ID] [--move]
+  lead you --client NAME --messages ID,ID --title TEXT --summary TEXT [--ticket ID]
+  lead skip --client NAME --messages ID,ID --reason TEXT
+  lead move ID --client NAME --messages ID,ID
+  lead join SOURCE_ID TARGET_ID --client NAME
+  lead tell ID --kind scope|overlap|done --text TEXT
   job list
   job retry ID
   job park ID [--reason TEXT]
@@ -60,6 +68,37 @@ export interface Command {
   // ticket list and ticket dismiss: the client, and for list the initiative
   scope?: { client: string; initiative?: string };
   search?: { client: string; query?: string; person?: string; conversation?: number; days?: number; limit?: number };
+  lead?: LeadOptions;
+}
+export interface LeadOptions {
+  client?: string; messages?: number[]; title?: string; summary?: string; ask?: string; note?: string; reason?: string; text?: string;
+  kind?: 'scope' | 'overlap' | 'done'; related?: number; ticket?: number; urgent?: boolean; move?: boolean;
+}
+
+// Per lead command: its ids, the options it needs and those it may take
+const leadCommands: Record<string, { ids: number; needs: string[]; may?: string[] }> = {
+  'lead jobs': { ids: 0, needs: ['client'] },
+  'lead assign': { ids: 1, needs: ['client', 'messages'], may: ['note', 'urgent'] },
+  'lead open': { ids: 0, needs: ['client', 'messages', 'title', 'summary', 'ask'], may: ['note', 'related', 'move'] },
+  'lead you': { ids: 0, needs: ['client', 'messages', 'title', 'summary'], may: ['ticket'] },
+  'lead skip': { ids: 0, needs: ['client', 'messages', 'reason'] },
+  'lead move': { ids: 1, needs: ['client', 'messages'] },
+  'lead join': { ids: 2, needs: ['client'] },
+  'lead tell': { ids: 1, needs: ['kind', 'text'] },
+};
+const leadOnly = ['messages', 'note', 'urgent', 'related', 'move', 'ticket', 'kind', 'text'];
+
+function leadOptions(name: string, values: Record<string, unknown>, ids: number): LeadOptions {
+  const shape = leadCommands[name]!;
+  const given = Object.keys(values).filter((option) => !['config', 'artifact'].includes(option) && values[option] !== undefined);
+  if (ids !== shape.ids || shape.needs.some((option) => !given.includes(option)) || given.some((option) => !shape.needs.includes(option) && !shape.may?.includes(option))) throw new CliError('cli.arguments');
+  const id = (value: unknown) => {
+    if (typeof value !== 'string' || !/^[1-9]\d{0,14}$/.test(value.trim())) throw new CliError('cli.arguments');
+    return Number(value);
+  };
+  if (values.kind !== undefined && !['scope', 'overlap', 'done'].includes(String(values.kind))) throw new CliError('cli.arguments');
+  return { ...Object.fromEntries(given.map((option) => [option, option === 'messages' ? String(values.messages).split(',').map(id)
+    : option === 'related' || option === 'ticket' ? id(values[option]) : values[option]])) } as LeadOptions;
 }
 
 export function parseCommand(args: string[], artifactEnvironment = process.env.EVERFLOW_ARTIFACT): Command {
@@ -69,6 +108,8 @@ export function parseCommand(args: string[], artifactEnvironment = process.env.E
       reason: { type: 'string' }, all: { type: 'boolean' }, 'run-id': { type: 'string' },
       client: { type: 'string' }, title: { type: 'string' }, summary: { type: 'string' }, ask: { type: 'string' }, proposal: { type: 'string' },
       'kb-note': { type: 'string', multiple: true }, key: { type: 'string' }, initiative: { type: 'string' }, ai: { type: 'boolean' },
+      messages: { type: 'string' }, note: { type: 'string' }, urgent: { type: 'boolean' }, related: { type: 'string' }, move: { type: 'boolean' },
+      ticket: { type: 'string' }, kind: { type: 'string' }, text: { type: 'string' },
       query: { type: 'string' }, person: { type: 'string' }, conversation: { type: 'string' }, days: { type: 'string' }, limit: { type: 'string' },
     } }); } catch { throw new CliError('cli.arguments'); }
   })();
@@ -76,18 +117,22 @@ export function parseCommand(args: string[], artifactEnvironment = process.env.E
   const names = (parsed.tokens ?? []).filter((token) => token.kind === 'option' && token.name !== 'kb-note').map((token) => token.name);
   if (new Set(names).size !== names.length) throw new CliError('cli.arguments');
   if (values.help || !args.length || positionals[0] === 'help') return { name: 'help', args: [] };
-  const name = positionals.slice(0, ['ticket', 'job', 'quarantine', 'messages'].includes(positionals[0] ?? '') ? 2 : 1).join(' ');
+  const name = positionals.slice(0, ['ticket', 'job', 'quarantine', 'messages', 'lead'].includes(positionals[0] ?? '') ? 2 : 1).join(' ');
   const count: Record<string, number> = { start: 0, stop: 0, status: 0, 'ticket show': 1, 'ticket create': 0, 'ticket list': 0, 'ticket merge': 2, 'ticket relink': 2, 'ticket close': 1,
     'messages search': 0, 'job list': 0, 'job retry': 1, 'job park': 1, 'quarantine replay': values.all ? 0 : 1, _run: 0 };
-  if (!(name in count) && name !== 'ticket dismiss') throw new CliError('cli.arguments');
+  const lead = Object.hasOwn(leadCommands, name);
+  if (!(name in count) && name !== 'ticket dismiss' && !lead) throw new CliError('cli.arguments');
   const rest = positionals.slice(name.includes(' ') ? 2 : 1);
+  if (lead) count[name] = leadCommands[name]!.ids;
+  else if (leadOnly.some((option) => (values as Record<string, unknown>)[option] !== undefined)) throw new CliError('cli.arguments');
+  const leadFields = lead ? leadOptions(name, values, rest.length) : undefined;
   // ticket dismiss takes one ticket or more
   if ((name === 'ticket dismiss' ? !rest.length : rest.length !== count[name]) || rest.some((id) => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) throw new CliError('cli.arguments');
   if (values.all && name !== 'quarantine replay' || values.port !== undefined && !['start', '_run'].includes(name)
-    || values.reason !== undefined && !['job park', 'ticket close', 'ticket dismiss'].includes(name) || values['run-id'] !== undefined && name !== '_run') throw new CliError('cli.arguments');
+    || values.reason !== undefined && !['job park', 'ticket close', 'ticket dismiss', 'lead skip'].includes(name) || values['run-id'] !== undefined && name !== '_run') throw new CliError('cli.arguments');
   const ticketFields = (['client', 'title', 'summary', 'ask', 'proposal', 'kb-note', 'key', 'initiative', 'ai'] as const).filter((option) => values[option] !== undefined);
   const allowed = name === 'ticket list' ? ['client', 'initiative'] : name === 'ticket dismiss' || name === 'messages search' ? ['client'] : [];
-  if (name === 'ticket create' ? typeof values.client !== 'string' || typeof values.title !== 'string'
+  if (lead ? false : name === 'ticket create' ? typeof values.client !== 'string' || typeof values.title !== 'string'
     : ticketFields.some((option) => !allowed.includes(option)) || allowed.length > 0 && typeof values.client !== 'string') throw new CliError('cli.arguments');
   // messages search: a positive whole number for each numeric option; words and a person only there
   const numeric = (['conversation', 'days', 'limit'] as const).map((option) => [option, values[option]] as const);
@@ -108,18 +153,21 @@ export function parseCommand(args: string[], artifactEnvironment = process.env.E
       ...(values.ask === undefined ? {} : { ask: values.ask }), ...(values.proposal === undefined ? {} : { proposal: values.proposal }),
       ...(values['kb-note'] === undefined ? {} : { kb_notes: values['kb-note'] }), ...(values.key === undefined ? {} : { key: values.key }),
       ...(values.initiative === undefined ? {} : { initiative: values.initiative }), ...(values.ai ? { origin: 'ai' as const } : {}) } } : {}),
+    ...(leadFields ? { lead: leadFields } : {}),
     ...(name === 'ticket list' || name === 'ticket dismiss' ? { scope: { client: values.client!, ...(values.initiative === undefined ? {} : { initiative: values.initiative }) } } : {}),
     ...(name === 'messages search' ? { search: { client: values.client!, ...(values.query === undefined ? {} : { query: values.query }),
       ...(values.person === undefined ? {} : { person: values.person }),
       ...Object.fromEntries(numeric.flatMap(([option, value]) => value === undefined ? [] : [[option, Number(value)]])) } } : {}) };
 }
 
-export function cliFailure(error: unknown): { error: { code: string; reason?: string; native_status?: number } & FailureFields } {
+export function cliFailure(error: unknown): { error: { code: string; message?: string; reason?: string; native_status?: number } & FailureFields } {
   const value = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown; reason?: unknown; status?: unknown; stage?: unknown } : {};
   const code = value.code === 'source.invalid-record' && typeof value.message === 'string' && /^(source|quarantine)\.[a-z0-9.-]+$/.test(value.message) ? value.message
     : typeof value.code === 'string' && /^[a-z][a-z0-9.-]+$/.test(value.code) ? value.code
     : typeof value.message === 'string' && /^(source|quarantine)\.[a-z0-9.-]+$/.test(value.message) ? value.message : 'cli.failed';
-  return { error: { code, ...(typeof value.reason === 'string' && /^[A-Z_0-9.-]+$/.test(value.reason) ? { reason: value.reason } : {}),
+  // A lead command's refusal says what to do instead: its reader is the lead's chat
+  const told = (value as { told?: unknown }).told === true && typeof value.message === 'string' ? { message: value.message } : {};
+  return { error: { code, ...told, ...(typeof value.reason === 'string' && /^[A-Z_0-9.-]+$/.test(value.reason) ? { reason: value.reason } : {}),
     ...(Number.isSafeInteger(value.status) ? { native_status: Number(value.status) } : {}), ...failureFields(value, value.stage) } };
 }
 
@@ -159,15 +207,34 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   } else {
     if (!fs.existsSync(cfg.db.path)) throw Object.assign(new Error('instance.unavailable'), { code: 'instance.unavailable' });
     const { DatabaseSync } = await import('node:sqlite');
-    const write = !['ticket show', 'ticket list', 'messages search', 'job list'].includes(command.name);
+    const write = !['ticket show', 'ticket list', 'messages search', 'job list', 'lead jobs'].includes(command.name);
     using db = new DatabaseSync(cfg.db.path, { readOnly: !write, timeout: 30000 });
     if (db.prepare('PRAGMA user_version').get()!.user_version !== 2) throw Object.assign(new Error('instance.schema'), { code: 'instance.schema' });
     const { transaction } = await import('./core/db.ts');
     const tickets = await import('./core/tickets.ts');
     const jobs = await import('./core/jobs.ts');
     const related = await import('./core/related.ts');
+    const leads = await import('./core/lead.ts');
+    const leadOperation = () => {
+      const [one, two] = command.args;
+      const { client = '', messages = [], title = '', summary = '', ask = '', note, related, move, ticket, urgent, reason = '', kind, text = '' } = command.lead!;
+      if (command.name !== 'lead tell' && !cfg.clients[client]?.lead) throw new tickets.TicketError('ticket.invalid-input', `Client ${client} has no lead`);
+      switch (command.name) {
+        case 'lead jobs': return { client, jobs: leads.leadJobs(db, cfg, client) };
+        case 'lead assign': return { job: leads.assignMessages(db, cfg, client, messages, one!, { ...(note === undefined ? {} : { note }), ...(urgent ? { urgent } : {}) }), messages };
+        case 'lead open': return { job: leads.openJob(db, cfg, client, messages, { title, summary, ask, ...(note === undefined ? {} : { note }), ...(related === undefined ? {} : { related }), ...(move ? { move } : {}) }), messages };
+        case 'lead you': return { ticket: leads.personalTicket(db, client, messages, { title, summary, ...(ticket === undefined ? {} : { ticket }) }), messages };
+        case 'lead skip': leads.skipMessages(db, client, messages, reason); return { skipped: messages };
+        case 'lead move': return { job: leads.moveMessages(db, cfg, client, messages, one!), messages };
+        case 'lead join': return { job: leads.joinJobs(db, cfg, client, one!, two!) };
+        default: return { update: leads.tellLead(db, cfg, one!, kind!, text) };
+      }
+    };
     const operation = () => {
       const [one, two] = command.args;
+      if (command.lead) {
+        try { return leadOperation(); } catch (error) { throw error instanceof tickets.TicketError ? Object.assign(error, { told: true }) : error; }
+      }
       switch (command.name) {
         case 'ticket show': return tickets.detail(db, one!);
         case 'ticket create': return { ticket: tickets.createTicket(db, cfg, command.ticket!) };

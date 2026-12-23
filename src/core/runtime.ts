@@ -18,6 +18,7 @@ import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, he
 import type { Job } from './jobs.ts';
 import { handleTriage } from './kb-agent.ts';
 import { leadClient } from './lead.ts';
+import { leadPass } from './lead-chat.ts';
 import { handleLeadTriage } from './lead-triage.ts';
 import { pickProposal } from './related.ts';
 import { explainerDue, refreshExplainer } from './explainer.ts';
@@ -464,6 +465,15 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
       .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'calls.refresh-failed', ...failureFields(error, 'calls.refresh') }); })
       .finally(() => { callRun = undefined; });
   };
+  // Messages waiting for a client's lead: one pass at a time, outside the chat slots
+  let leadRun: Promise<void> | undefined;
+  const leads = new AbortController();
+  const routeLeads = () => {
+    if (leadRun || stopped || !Object.values(cfg.clients).some((client) => client.lead)) return;
+    leadRun = leadPass(cfg, db, { peer: () => connect(cfg), signal: leads.signal, buildReceipt: options.buildReceipt })
+      .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'lead.pass-failed', ...failureFields(error, 'lead.pass') }); })
+      .finally(() => { leadRun = undefined; });
+  };
   // Meridian says whether each triage account can serve; a local read, no tokens
   const checkAccounts = () => {
     if (checking || !cfg.tickets.enabled || Date.now() - checkedAt < checkEvery) return;
@@ -482,6 +492,7 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
       stage = 'runtime.calls'; refreshCalls();
       stage = 'runtime.schedule';
       schedule(db, cfg);
+      stage = 'runtime.lead'; routeLeads();
       // A repair sweep over every chat: once per interval, not after each finished job
       if (Date.now() - maintainedAt >= cfg.jobs.collect_seconds * 1000) { stage = 'runtime.maintenance'; scheduleMaintenance(db, cfg); maintainedAt = Date.now(); }
       for (const id of reconcile) if (['done', 'cancelled', 'parked'].includes(String(db.prepare('SELECT state FROM job WHERE id=?').get(id)?.state))) reconcile.delete(id);
@@ -537,8 +548,8 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
   const heartbeatTimer = setInterval(beat, cfg.jobs.heartbeat_seconds * 1000);
   interval.unref(); heartbeatTimer.unref();
   const close = () => closing ??= (async () => {
-    stopped = true; clearInterval(interval); clearInterval(heartbeatTimer); summaries.abort(); explanations.abort(); calls.abort();
-    await bounded(Promise.allSettled([summaryRun, guideRun, callRun].filter((run): run is Promise<void> => !!run)), 5000, 'initiatives.stop-timeout');
+    stopped = true; clearInterval(interval); clearInterval(heartbeatTimer); summaries.abort(); explanations.abort(); calls.abort(); leads.abort();
+    await bounded(Promise.allSettled([summaryRun, guideRun, callRun, leadRun].filter((run): run is Promise<void> => !!run)), 5000, 'initiatives.stop-timeout');
     retitler?.close(); await events?.close();
     for (const active of inFlight.values()) active.controller.abort();
     for (const { child } of watchers) if (child.connected) child.send({ type: 'everflow.stop' }, () => {});
