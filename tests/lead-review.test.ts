@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import * as chat from '../src/core/chat.ts';
 import { prepareStart } from '../src/core/db.ts';
 import { ingest, schedule } from '../src/core/ingest.ts';
-import { claim } from '../src/core/jobs.ts';
+import { claim, enqueue, hasPendingInput, holdsInput } from '../src/core/jobs.ts';
 import * as lead from '../src/core/lead.ts';
 import { applyLeadDecision } from '../src/core/lead-triage.ts';
 import { leadPass } from '../src/core/lead-chat.ts';
@@ -305,4 +305,185 @@ it('reminder for queued brief with overlap update lost on failure', async () => 
   await f.pass(0); f.peer.finish('ses_1', f.prompts()[0]!.id, '', 'failed', { type: 'provider.rate-limit', message: 'x' } as never);
   await f.pass(1); await f.pass(120); await f.pass(240);
   expect({ prompts: f.prompts().length, updates: f.one('SELECT turn FROM lead_update') }).toMatchObject({ prompts: 2, updates: [{ turn: 2 }] });
+});
+
+const typed = (f: F, session: string, id: string) => { const h = f.peer.messages.get(session) ?? []; h.push({ id, type: 'user', text: 'yes, do it', time: { created: Date.now() } } as never); f.peer.messages.set(session, h); };
+const chain = (f: F, more: (call: any, response: any, request: any) => boolean | Promise<boolean>) => { const base = f.peer.state.hook!; f.peer.state.hook = async (c, r, q) => await more(c, r, q) || await base(c, r, q); };
+
+it('daemon restart with a prepared input on Later holds every chat', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review'], 'A');
+  await f.run(); f.peer.finish(f.turn().session_id, f.turn().prompt_id, '', 'failed', { type: 'provider.rate-limit', message: 'limit' } as never); await f.run();
+  lead.putLater(f.db, a.job); await f.halt(); f.due();
+  open(f, 'mail', ['B'], 'B');
+  // The two expressions of startRuntime: reconcile at start, holding() per tick
+  const reconcile = f.db.prepare("SELECT id FROM job WHERE state IN ('queued','running') AND (kind='collect' OR turn_id IS NOT NULL OR reserved_at IS NOT NULL)").all().map((r) => Number(r.id));
+  const now = new Date().toISOString().replace('Z', '000Z');
+  const holding = reconcile.some((id) => holdsInput(f.db, id, now));
+  expect({ reconcile, holding, next: claim(f.db, f.cfg, 'run', undefined, { runtime: true, inputReady: !holding })?.ticket ?? null }).toMatchObject({ holding: false, next: 2 });
+});
+
+it('halted mark survives a re-sent prompt', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review']);
+  f.peer.state.losePrompt = true;
+  await f.run();
+  
+  lead.putLater(f.db, a.job); await f.halt();
+  expect({ err: f.turn().last_error, inbox: f.peer.admissions.size }).toMatchObject({ inbox: 0 });
+  lead.resumeTicket(f.db, a.job); schedule(f.db, f.cfg);
+  expect({ kind: await f.run(), prompts: f.prompts().map((p) => p.id === f.turn().prompt_id), err: f.turn().last_error }).toMatchObject({ prompts: [true] });
+  f.peer.finish(f.turn().session_id, f.turn().prompt_id, '', 'failed', { type: 'provider.rate-limit', message: 'limit' } as never);
+  await f.run();
+  
+});
+
+it('cancel fails while waiting', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review']);
+  await f.run();
+  let fail = true;
+  chain(f, (c, r) => { if (c.method === 'DELETE' && fail) { fail = false; f.peer.json(r, {}, 503); return true; } return false; });
+  lead.putLater(f.db, a.job); await f.halt(); await f.halt();
+  expect({ halt: f.ticket(a.job).halt, later: !!f.ticket(a.job).later_at, inbox: f.peer.admissions.size }).toMatchObject({ halt: null, later: true, inbox: 0 });
+});
+
+it('Later during a prompt whose answer is lost', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review']);
+  let once = true;
+  chain(f, async (c, _r, q) => {
+    if (!c.url.pathname.endsWith('/prompt') || !once) return false;
+    once = false; lead.putLater(f.db, a.job); await f.halt();
+    const s = c.url.pathname.split('/')[3]!;
+    f.peer.admissions.set(String(c.body.id), { id: String(c.body.id), sessionID: s, time: { created: Date.now() }, type: 'user', payload: { text: String(c.body.text) }, delivery: 'queue' } as never);
+    q.socket.destroy(); return true;
+  });
+  await f.run(); f.peer.deliver(f.turn().session_id, f.turn().prompt_id); await f.halt(); const kind = await f.run(); await f.halt();
+  expect({ kind, later: !!f.ticket(a.job).later_at, halt: f.ticket(a.job).halt, interrupts: f.interrupts.length, turn: f.turn().state }).toMatchObject({ later: true, interrupts: 1 });
+});
+
+it('join while the prompt goes out', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Same work'], 'A'); f.db.prepare("UPDATE job SET state='done' WHERE ticket=1").run();
+  const b = open(f, 'mail', ['Same work 2'], 'B');
+  let once = true;
+  chain(f, async (c) => { if (c.url.pathname.endsWith('/prompt') && once) { once = false; lead.joinJobs(f.db, f.cfg, 'acme', b.job, a.job); await f.halt(); } return false; });
+  await f.run(); f.peer.deliver(f.turn().session_id, f.turn().prompt_id); await f.halt();
+  expect({ turnTicket: f.turn().ticket, merged: f.ticket(b.job).merged_into, halt: f.ticket(b.job).halt, interrupts: f.interrupts.length }).toMatchObject({ merged: 1, interrupts: 1 });
+});
+
+it('recovery on Later then Stop', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review']);
+  await f.run(); f.peer.finish(f.turn().session_id, f.turn().prompt_id, '', 'failed', { type: 'provider.rate-limit', message: 'limit' } as never); await f.run();
+  lead.putLater(f.db, a.job); await f.halt(); lead.stopJob(f.db, a.job, 'no'); await f.halt();
+  expect({ turns: f.one('SELECT kind,state FROM turn'), batches: f.one('SELECT state,outcome FROM batch'), pending: hasPendingInput(f.db, a.job, -1, true), jobs: f.one("SELECT kind,state FROM job WHERE state<>'done'") }).toMatchObject({ batches: [{ state: 'done', outcome: 'closed' }], pending: false });
+  lead.assignMessages(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['new ask']).messages, a.job, {}); schedule(f.db, f.cfg);
+  await f.run(); f.finish('STATUS: needs_you | ok?'); await f.run();
+  expect(hasPendingInput(f.db, a.job, -1, true)).toEqual(false);
+});
+
+it('Done while an unread input waits out a retry', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review']);
+  await f.run(); f.finish('STATUS: needs_you | x'); await f.run();
+  lead.assignMessages(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['UNREAD']).messages, a.job, {}); schedule(f.db, f.cfg);
+  let down = true; chain(f, (c, r) => { if (down && c.url.pathname.endsWith('/prompt')) { f.peer.json(r, {}, 503); return true; } return false; });
+  await f.run(); down = false;
+  close(f.db, a.job, 'ok'); schedule(f.db, f.cfg); await f.run(); schedule(f.db, f.cfg);
+  expect({ batches: f.one('SELECT id,state,outcome FROM batch'), waiting: lead.waitingMessages(f.db, 'acme').length, sent: f.prompts().filter((p) => p.text.includes('UNREAD')).length }).toMatchObject({ waiting: 1, sent: 1 });
+});
+
+it('Done on a job that never started', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Did it already']);
+  close(f.db, a.job, 'Done by hand'); schedule(f.db, f.cfg);
+  expect({ waiting: lead.waitingMessages(f.db, 'acme').map((m) => m.message) }).toMatchObject({ waiting: [] });
+  lead.assignMessages(f.db, f.cfg, 'acme', a.messages, a.job, {});
+  
+  close(f.db, a.job, 'Done'); schedule(f.db, f.cfg); lead.expireUnrouted(f.db, 'acme', new Date(Date.now() + 16 * 60000).toISOString());
+  
+});
+
+it('Discuss withdrawn', async () => {
+  await using f = await fixture();
+  const id = Number(f.db.prepare("INSERT INTO ticket(title,client,created_at) VALUES ('By hand','acme',?)").run(NOW).lastInsertRowid);
+  lead.syncLeads(f.db, f.cfg); approve(f.cfg, f.db, id, 'Is it safe?', true);
+  await f.run(); expect({ discuss: f.turn().text.includes('Nothing is approved yet'), ...approvalWords(f.turn().text) }).toMatchObject({ discuss: true, approvedHeader: false });
+  lead.putLater(f.db, id); await f.halt(); await f.run(); lead.resumeTicket(f.db, id); schedule(f.db, f.cfg); const kind = await f.run();
+  expect({ kind, discuss: f.turn().text.includes('Nothing is approved yet'), ...approvalWords(f.turn().text) }).toMatchObject({ kind: 'forward', discuss: true, approvedHeader: false });
+});
+
+it('later input after his yes', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review']);
+  await f.run(); f.finish('STATUS: needs_you | ok?'); await f.run();
+  const s = f.turn().session_id; typed(f, s, 'msg_his'); f.peer.finish(s, 'msg_his', 'Sent.\nSTATUS: waiting_them | Bob: answer', 'succeeded', undefined, Date.now() + 1000);
+  enqueue(f.db, 'sync', 'sync:x', {}, a.job); await f.run();
+  lead.assignMessages(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['Thanks, go on']).messages, a.job, {}); schedule(f.db, f.cfg); await f.run();
+  expect({ wrote: !!f.ticket(a.job).owner_wrote_at, notApproved: f.turn().text.includes('has not approved this job') }).toMatchObject({ wrote: true, notApproved: false });
+});
+
+it('counts one hour down once when OpenChamber was already unreachable', async () => {
+  await using f = await fixture();
+  queue(f.db, 'davide', ['x']); await f.pass(0);
+  f.db.prepare('DELETE FROM lead_message').run();
+queue(f.db, 'mail', ['y'], later(500));
+  f.db.prepare('UPDATE lead_session SET unreachable_at=?').run(later(501));
+  lead.holdDowntime(f.db, later(501), later(561)); await f.pass(561); 
+  expect(f.one('SELECT held_seconds FROM lead_message WHERE settled_at IS NULL')).toMatchObject([{ held_seconds: 3600 }]);
+});
+
+it('lost original, recovery withdrawn', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['NEVER READ']);
+  await f.run(); f.peer.admissions.clear(); await f.run(); await f.run();
+  
+  lead.putLater(f.db, a.job); await f.halt(); await f.run(); lead.resumeTicket(f.db, a.job); schedule(f.db, f.cfg); await f.run();
+  expect({ kind: f.turn().kind, has: f.turn().text.includes('NEVER READ'), notApproved: f.turn().text.includes('has not approved this job') }).toMatchObject({ has: true, notApproved: true });
+});
+
+it('crash between mark, cancel and collect; tail; normal end', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['ONE']); await f.run();
+  lead.assignMessages(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['TWO']).messages, a.job, {}); schedule(f.db, f.cfg);
+  let boom = true; chain(f, (c, r) => { if (boom && c.url.pathname.endsWith('/interrupt')) { boom = false; f.peer.json(r, {}, 503); return true; } return false; });
+  f.peer.deliver(f.turn().session_id, f.turn().prompt_id);
+  lead.putLater(f.db, a.job); await f.halt().catch(() => undefined);
+  expect(f.ticket(a.job).halt).toEqual('later');
+  f.finish('STATUS: needs_you | finished'); await f.halt(); await f.run();
+  expect({ turn: f.turn().state, err: f.turn().last_error, report: f.ticket(a.job).report_line }).toMatchObject({ turn: 'done', err: null, report: 'finished' });
+  lead.resumeTicket(f.db, a.job); for (let i = 0; i < 4; i++) { schedule(f.db, f.cfg); await f.run(); }
+  expect(f.prompts().filter((p) => p.text.includes('TWO')).length).toEqual(1);
+});
+
+it('interrupt failed, resumed, then a real failure', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['ONE']); await f.run(); f.peer.deliver(f.turn().session_id, f.turn().prompt_id);
+  let boom = true; chain(f, (c, r) => { if (boom && c.url.pathname.endsWith('/interrupt')) { boom = false; f.peer.json(r, {}, 503); return true; } return false; });
+  lead.putLater(f.db, a.job); await f.halt().catch(() => undefined); lead.resumeTicket(f.db, a.job); await f.halt();
+  f.peer.finish(f.turn().session_id, f.turn().prompt_id, '', 'failed', { type: 'provider.rate-limit', message: 'limit' } as never); await f.run();
+  expect({ recoveries: f.one("SELECT 1 FROM turn WHERE kind='recovery'").length }).toMatchObject({ recoveries: 1 });
+});
+
+it('move takes back a prompt whose answer was lost', async () => {
+  await using f = await fixture();
+  const q = queue(f.db, 'davide', ['MINE', 'NOT MINE']); const a = lead.openJob(f.db, f.cfg, 'acme', q.messages, { ...fields, title: 'A' }, NOW);
+  f.peer.state.losePrompt = true; await f.run();
+  const b = open(f, 'mail', ['B'], 'B'); f.db.prepare('UPDATE job SET state=\'done\' WHERE ticket=?').run(b.job);
+  lead.moveMessages(f.db, f.cfg, 'acme', [q.messages[1]!], b.job); await f.halt();
+  await f.run();
+  expect({ sentAgainWithMoved: f.prompts().length === 2 && f.prompts()[1]!.text.includes('NOT MINE'), err: f.turn().last_error, a }).toMatchObject({ sentAgainWithMoved: false });
+});
+it('second request a started job never read becomes a card of its own when the job closes', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Two requests'], 'A'), b = open(f, 'mail', ['Other'], 'B');
+  f.db.prepare("UPDATE job SET state='done' WHERE ticket=?").run(a.job);
+  await f.run(); f.finish('STATUS: needs_you | x'); await f.run();
+  lead.assignMessages(f.db, f.cfg, 'acme', a.messages, b.job, {}, NOW);
+  close(f.db, b.job, 'x'); schedule(f.db, f.cfg);
+  const card = f.one("SELECT id FROM ticket WHERE lead='unrouted'")[0]!;
+  expect(ticketMessages(f.db, Number(card.id)).map((m) => m.text)).toEqual(['Two requests']);
+  expect(ticketMessages(f.db, a.job).map((m) => m.text)).toEqual(['Two requests']);
 });

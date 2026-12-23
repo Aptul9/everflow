@@ -14,7 +14,7 @@ import { transaction } from './db.ts';
 import { bounded, childEnvironment, DaemonError } from './daemon.ts';
 import type { OwnedProcess } from './daemon.ts';
 import { ingest, IngestError, retireAccounts, schedule, sourceStart } from './ingest.ts';
-import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, owns, reclaimExpired, startRenewal } from './jobs.ts';
+import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, holdsInput, owns, reclaimExpired, startRenewal } from './jobs.ts';
 import type { Job } from './jobs.ts';
 import { handleTriage } from './kb-agent.ts';
 import { holdDowntime, leadClient } from './lead.ts';
@@ -423,7 +423,7 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
     const failure = Object.assign(new DaemonError('runtime.failed'), fields);
     healthError(db, cfg, 'daemon', 'runtime.failed'); log({ source: 'daemon', code: 'runtime.failed', ...fields }); options.onError?.(failure);
   };
-  let refreshing = false;
+  let refreshing = false, ticked = Date.now();
   // The page asks for picker options; one fetch at a time, failures kept with the old lists so the page can show them
   const refreshModels = () => {
     if (refreshing || !takeModelRequest(db)) return;
@@ -487,6 +487,9 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
     ticking = true;
     let stage = 'runtime.schedule';
     try {
+      // A laptop that slept: that time does not count towards what a message may wait for its lead
+      if (Date.now() - ticked > 120_000) holdDowntime(db, utc(new Date(ticked).toISOString()));
+      ticked = Date.now();
       stage = 'runtime.models'; refreshModels(); checkAccounts();
       stage = 'runtime.initiatives'; refreshOverview(); refreshGuide();
       stage = 'runtime.calls'; refreshCalls();
@@ -497,8 +500,7 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
       if (Date.now() - maintainedAt >= cfg.jobs.collect_seconds * 1000) { stage = 'runtime.maintenance'; scheduleMaintenance(db, cfg); maintainedAt = Date.now(); }
       for (const id of reconcile) if (['done', 'cancelled', 'parked'].includes(String(db.prepare('SELECT state FROM job WHERE id=?').get(id)?.state))) reconcile.delete(id);
       // A recovery waiting out its rate-limit backoff keeps its slot and its ticket's order, but does not hold other tickets' new input until due
-      const holding = () => { const now = utc(); return [...reconcile].some((id) => !db.prepare(`SELECT 1 FROM job j JOIN turn t ON t.id=j.turn_id
-        WHERE j.id=? AND j.state='queued' AND j.next_at>? AND t.kind='recovery' AND t.state='prepared'`).get(id, now)); };
+      const holding = () => { const now = utc(); return [...reconcile].some((id) => holdsInput(db, id, now)); };
       for (;;) {
         stage = 'runtime.claim';
         const job = claim(db, cfg, options.runId, undefined, { runtime: true, inputReady: !holding() });

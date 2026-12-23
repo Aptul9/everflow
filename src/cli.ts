@@ -248,7 +248,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         case 'ticket close': {
           const owner = tickets.detail(db, one!).ticket;
           // A job that started by itself waits as Ready to close until Antonio wrote in its chat
-          if (leads.selfStarted(db, owner) && !owner.owner_wrote_at) throw Object.assign(new tickets.TicketError('ticket.conflict', 'This job started by itself: end with STATUS: done and Antonio closes it'), { told: true });
+          if (owner.lifecycle === 'active' && owner.session_id && leads.selfStarted(db, owner) && !owner.owner_wrote_at) throw Object.assign(new tickets.TicketError('ticket.conflict', 'This job started by itself: end with STATUS: done and Antonio closes it'), { told: true });
           const ticket = tickets.close(db, one!, command.reason ?? '');
           return { ticket, lifecycle: db.prepare('SELECT lifecycle FROM ticket WHERE id=?').get(ticket)!.lifecycle };
         }

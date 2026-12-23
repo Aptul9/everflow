@@ -16,6 +16,8 @@ export interface QueuedMessage {
 }
 
 export const ROUTE_MINUTES = 15;
+// On a turn's last_error: Everflow took it back itself (chat.ts haltTurns)
+export const HALTED = 'everflow.halted';
 
 const conflict = (message: string) => new TicketError('ticket.conflict', message);
 const invalid = (message: string) => new TicketError('ticket.invalid-input', message);
@@ -76,13 +78,18 @@ export function queueForLead(db: DatabaseSync, client: string, batch: number, at
 }
 
 // Input a job was closed on without reading it goes back to the lead. A request quoted from another job's message stays that
-// job's: the lead is told about it instead
+// job's, so the part the closed one never read becomes a card of its own
 export function returnToLead(db: DatabaseSync, client: string, batch: number, at?: string): void {
   transaction(db, () => {
     const now = utc(at), ticket = Number(db.prepare('SELECT ticket FROM batch WHERE id=?').get(batch)!.ticket);
     const messages = batchMessages(db, batch), shared = messages.filter((message) => message.batch !== batch);
-    if (shared.length) db.prepare("INSERT INTO lead_update(client,ticket,kind,text,at) VALUES (?,?,'overlap',?,?)").run(client, ticket,
-      `closed before it read its part of these messages, which stay on their first job: ${shared.map((message) => `${message.id} "${(message.text ?? '').replace(/\s+/g, ' ').slice(0, 150)}"`).join('; ')}. Give them to a job if that part is still open`, now);
+    if (shared.length) {
+      const title = String(ticketRow(db, ticket).title);
+      const id = Number(db.prepare("INSERT INTO ticket(title,client,summary,lifecycle,lead,lead_related,created_at,last_activity_at) VALUES (?,?,?,'proposed','unrouted',?,?,?)")
+        .run(`Not read before #${ticket} closed: ${title}`.slice(0, 200), client, shared.map((message) => message.text ?? '').join('\n').slice(0, 1_000), ticket, now, now).lastInsertRowid);
+      shareMessages(db, shared.map((message) => message.id), { ticket: id, state: 'done', outcome: 'proposed' }, now);
+      event(db, id, now, 'triage', `#${ticket} closed before its chat read these messages; their first job keeps them too`);
+    }
     if (messages.some((message) => message.batch === batch && !message.sender_is_me)) queueForLead(db, client, batch, now);
     else db.prepare("UPDATE batch SET state='done',outcome='closed',done_at=? WHERE id=?").run(now, batch);
   });
@@ -428,6 +435,8 @@ export function resumeTicket(db: DatabaseSync, ticket: number, at?: string, reas
     const now = utc(at), row = ticketRow(db, ticket);
     if (!row.later_at) return ticket;
     db.prepare('UPDATE ticket SET later_at=NULL,halt=CASE WHEN halt=\'later\' THEN NULL ELSE halt END,last_activity_at=? WHERE id=?').run(now, ticket);
+    // Not taken back yet: the turn goes on, and a later failure of it is a real one
+    if (row.halt === 'later') db.prepare("UPDATE turn SET last_error=NULL WHERE ticket=? AND last_error=? AND state IN ('prepared','admitted','running')").run(ticket, HALTED);
     event(db, ticket, now, 'status', reason);
     if (row.lifecycle === 'active' && row.session_id) noteForJob(db, ticket, RECHECK, now);
     return ticket;
@@ -492,8 +501,12 @@ export function noteJob(db: DatabaseSync, client: string, ticket: number, text: 
 // The time the daemon was down is not the lead's either. since: its last sign of life
 export function holdDowntime(db: DatabaseSync, since: string, at?: string): void {
   const now = Date.parse(utc(at));
-  for (const row of db.prepare('SELECT message,queued_at FROM lead_message WHERE settled_at IS NULL').all()) {
-    const seconds = Math.round((now - Math.max(Date.parse(since), Date.parse(String(row.queued_at)))) / 1_000);
+  // Already without OpenChamber when it went down: one stretch, counted here, and the next one starts now
+  const unreachable = new Map(db.prepare('SELECT client,unreachable_at FROM lead_session WHERE unreachable_at IS NOT NULL').all().map((row) => [String(row.client), Date.parse(String(row.unreachable_at))]));
+  db.prepare('UPDATE lead_session SET unreachable_at=? WHERE unreachable_at IS NOT NULL').run(utc(at));
+  for (const row of db.prepare('SELECT message,client,queued_at FROM lead_message WHERE settled_at IS NULL').all()) {
+    const from = Math.min(Date.parse(since), unreachable.get(String(row.client)) ?? Infinity);
+    const seconds = Math.round((now - Math.max(from, Date.parse(String(row.queued_at)))) / 1_000);
     if (seconds > 60) db.prepare('UPDATE lead_message SET held_seconds=held_seconds+? WHERE message=?').run(seconds, row.message!);
   }
 }
