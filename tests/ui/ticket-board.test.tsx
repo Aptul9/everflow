@@ -1440,3 +1440,42 @@ test('tickets disabled retains health and Problems with no work controls; chats 
   expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Discuss' })).toBeNull();
 });
+
+test('a client with a lead: labelled cards, their own buttons, the lead state and the tickets put aside', async () => {
+  const state = uiState();
+  state.groups.needs_you = [card(50, { title: 'Call Elena', lead: 'you' }), card(51, { title: 'Unplaced', lead: 'unrouted' })];
+  state.groups.working = [card(52, { title: 'Rancher review', lead: 'job', lifecycle: 'active', stage: 'Working' })];
+  state.skipped = [{ id: 7, title: 'Thanks', source: 'teamsrelay', account: 'me@acme.invalid', outcome: 'not_on_us', created_at: AT, reason: null, lead: true, messages: [] }];
+  state.leads = [{ client: 'acme', session_id: 'ses_lead', waiting: 2, since: AT, routing: true, error: null }];
+  state.later = [card(53, { title: 'Crema quota', lead: 'job', lifecycle: 'active', stage: 'Working', later_at: AT, later_messages: 3 })];
+  board(state);
+  const strip = screen.getByRole('region', { name: 'Leads' });
+  expect(strip.textContent).toContain('Lead acme');
+  expect(strip.textContent).toContain('Routing 2 messages');
+  expect(within(strip).getByRole('link', { name: 'Open the chat of lead acme' }).getAttribute('href')).toBe('openchamber://session/ses_lead');
+  const personal = within(ticket(50, 'Call Elena')), unplaced = within(ticket(51, 'Unplaced')), job = within(ticket(52, 'Rancher review'));
+  expect(personal.queryByRole('button', { name: 'Start' })).toBeNull();
+  expect(personal.queryByRole('button', { name: /Discuss/ })).toBeNull();
+  expect(unplaced.getByRole('button', { name: 'Start' })).toBeTruthy();
+  expect(ticket(51, 'Unplaced').textContent).toContain('not routed');
+  expect(job.getByRole('button', { name: /^Stop/ })).toBeTruthy();
+  expect(job.queryByRole('button', { name: /lead$/ })).toBeNull();
+  await userEvent.click(job.getByRole('button', { name: 'Later' }));
+  await userEvent.click(personal.getByRole('button', { name: 'Give ticket #50 to the lead' }));
+  await userEvent.type(screen.getByLabelText('Note for the lead (optional)'), 'This is work');
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Give to lead' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await userEvent.click(within(strip).getByText('Later'));
+  expect(strip.textContent).toContain('3 new');
+  await userEvent.click(within(strip).getByRole('button', { name: 'Resume ticket #53' }));
+  expect(screen.getByRole('button', { name: 'Give batch #7 to the lead' })).toBeTruthy();
+  const posts = fetcher.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url, init]) => [String(url), JSON.parse(String(init!.body))]);
+  expect(posts).toEqual([['/api/ticket/52/later', {}], ['/api/ticket/50/lead', { note: 'This is work' }], ['/api/ticket/53/resume', {}]]);
+});
+
+test('without a lead the board shows no lead state and keeps Dismiss', () => {
+  board();
+  expect(screen.queryByRole('region', { name: 'Leads' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /to the lead$/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Later' })).toBeNull();
+});

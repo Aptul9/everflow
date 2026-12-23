@@ -1,6 +1,6 @@
 'use client';
 
-import { Bell, BellOff, ExternalLink, Keyboard, LogOut, MessagesSquare, PhoneCall, RefreshCw, Search, TriangleAlert, WifiOff } from 'lucide-react';
+import { Bell, BellOff, CirclePause, ExternalLink, Keyboard, LogOut, MessagesSquare, PhoneCall, Play, RefreshCw, Route, Search, TriangleAlert, WifiOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { groups } from '../../lib/web-types.ts';
 import type { OverviewState, PreparedCall } from '../../lib/web-types.ts';
@@ -9,9 +9,9 @@ import { Alert, AlertDescription, AlertTitle } from '../ui/alert.tsx';
 import { Badge } from '../ui/badge.tsx';
 import { Button } from '../ui/button.tsx';
 import { Input } from '../ui/input.tsx';
-import { Kbd } from './action-dialog.tsx';
+import { ActionDialog, Kbd } from './action-dialog.tsx';
 import { Pipeline, Problems } from './pipeline.tsx';
-import { formatTime, Time } from './ticket-card.tsx';
+import { age, formatTime, Time } from './ticket-card.tsx';
 import { TicketColumns } from './ticket-columns.tsx';
 import { useAttention, useOverview } from './use-overview.ts';
 
@@ -34,6 +34,46 @@ function MutedChats(props: { state: OverviewState; expired: boolean; pending: Re
         </li>;
       })}
     </ul>
+  </section>;
+}
+
+// Each lead: idle, routing or stuck, with its chat; and the tickets put aside, closed until asked for
+function Leads(props: { state: OverviewState; now: number; expired: boolean; pending: ReadonlySet<string>; errors: Record<string, string>; post: Post }) {
+  const { leads = [], later = [], chat_origin: origin } = props.state;
+  if (!leads.length) return null;
+  return <section aria-label="Leads" className="rounded-lg border bg-card px-3 py-2.5 shadow-xs">
+    <ul className="space-y-1">
+      {leads.map((lead) => {
+        const link = lead.session_id && (origin ? `${origin}/?session=${encodeURIComponent(lead.session_id)}` : `openchamber://session/${encodeURIComponent(lead.session_id)}`);
+        const stuck = !!lead.error && lead.waiting > 0;
+        const messages = `${lead.waiting} message${lead.waiting === 1 ? '' : 's'}`;
+        return <li key={lead.client} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <Route aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /><span className="font-semibold">Lead {lead.client}</span>
+          <span className={cn('min-w-0 text-xs', stuck ? 'text-destructive' : 'text-muted-foreground')} suppressHydrationWarning>{stuck ? `Stuck, ${messages} waiting ${age(props.now, lead.since!)}: ${lead.error}`
+            : lead.waiting ? `${lead.routing ? 'Routing' : 'About to route'} ${messages}` : 'Idle'}</span>
+          {link && <Button asChild variant="outline" size="sm" className="ml-auto h-8"><a href={link} {...(origin ? { target: '_blank', rel: 'noopener' } : {})} aria-label={`Open the chat of lead ${lead.client}`}><MessagesSquare aria-hidden="true" />Open</a></Button>}
+        </li>;
+      })}
+    </ul>
+    {later.length > 0 && <details className="mt-2 border-t pt-2">
+      <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold"><CirclePause aria-hidden="true" className="size-4 text-muted-foreground" />Later<span className="text-xs font-normal text-muted-foreground">{later.length}</span></summary>
+      <ul className="mt-1.5 divide-y divide-border/60">
+        {later.map((ticket) => {
+          const resume = `ticket:${ticket.id}:resume`, stop = `ticket:${ticket.id}:dismiss`, error = props.errors[resume] || props.errors[stop];
+          return <li key={ticket.id} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-xs">
+            <span className="shrink-0 font-mono text-muted-foreground">#{ticket.id}</span><span className="min-w-0 truncate text-sm font-medium" title={ticket.title}>{ticket.title}</span>
+            {!!ticket.later_messages && <Badge variant="secondary" className="px-1.5 text-[11px]">{ticket.later_messages} new</Badge>}
+            {props.state.tickets_enabled && <span className="ml-auto flex shrink-0 gap-1.5">
+              <Button type="button" variant="outline" size="sm" className="h-8" aria-label={`Resume ticket #${ticket.id}`} disabled={props.expired || props.pending.has(resume)}
+                onClick={() => { void props.post(resume, `/api/ticket/${ticket.id}/resume`).catch(() => {}); }}><Play aria-hidden="true" />Resume</Button>
+              <ActionDialog label={`Stop ticket #${ticket.id}`} display="Stop" title={`Stop ticket #${ticket.id}`} confirm="Confirm stop" size="sm" className="h-8" disabled={props.expired || props.pending.has(stop)}
+                onConfirm={(reason) => props.post(stop, `/api/ticket/${ticket.id}/dismiss`, { reason })} />
+            </span>}
+            {error && <p role="alert" className="w-full text-destructive">{error}</p>}
+          </li>;
+        })}
+      </ul>
+    </details>}
   </section>;
 }
 
@@ -183,6 +223,8 @@ export function TicketBoard(props: { initialState: OverviewState; initialEtag: s
       <Problems state={state} expired={expired} pending={pending} errors={errors} post={post} />
       <MutedChats state={state} expired={expired} pending={pending} errors={errors} post={post} />
       <PreparedCalls state={state} now={board.now} expired={expired} pending={pending} errors={errors} post={post} />
+
+      <Leads state={state} now={board.now} expired={expired} pending={pending} errors={errors} post={post} />
 
       <TicketColumns id="tickets" board={board} title="Board" columns={columns} query={query}
         summary={(shown) => needle ? `${shown} matching "${needle}"` : `${tickets.length} tickets today, ${state.skipped.length} skipped batches`} />

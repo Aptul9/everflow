@@ -8,7 +8,8 @@ import type { Column, Message, Stage } from '../core/tickets.ts';
 import { modelChoice, readModelOptions } from '../core/settings.ts';
 import { callViews } from '../core/calls.ts';
 import { calendarDay, utc } from '../core/time.ts';
-import type { Health, OverviewState, Reference, SkippedBatch, SourceMessage, TicketCard, TicketDetail, TriageBatch } from '../lib/web-types.ts';
+import { leadClient } from '../core/lead.ts';
+import type { Health, LeadView, OverviewState, Reference, SkippedBatch, SourceMessage, TicketCard, TicketDetail, TriageBatch } from '../lib/web-types.ts';
 import { relayAttachment } from './message-attachment.ts';
 
 export { calendarDay };
@@ -31,6 +32,8 @@ function message(row: Message): SourceMessage {
     text: deleted ? '[Source message deleted]' : row.text, attachments };
 }
 
+const laterMessages = (db: DatabaseSync, ticket: number, since: string) => Number(db.prepare("SELECT COUNT(*) AS n FROM batch b JOIN message m ON m.batch=b.id WHERE b.ticket=? AND m.sender_is_me=0 AND m.stored_at>=?").get(ticket, since)!.n);
+
 export function ticketDetail(db: DatabaseSync, id: number): TicketDetail {
   const view = detail(db, id);
   const row = view.ticket;
@@ -49,6 +52,7 @@ export function ticketDetail(db: DatabaseSync, id: number): TicketDetail {
     report_line: row.report_line, session_id: row.session_id, chat_running: !!row.chat_running_at,
     asking: row.lifecycle === 'active' && row.asking ? String((JSON.parse(row.asking) as { text?: unknown }).text ?? '') : null, chat_waiting_since: typeof waiting === 'string' ? waiting : null, session_title: row.session_title, reason: timeline.find((event) => event.kind === 'triage')?.body ?? null,
     why: parseWhy(row.why), dismissed_by: row.dismissed_by === 'overview_chat' || row.dismissed_by === 'overview_refresh' ? row.dismissed_by : null, restorable: restorable(row), fresh: null,
+    ...(row.lead ? { lead: row.lead, later_at: row.later_at ?? null, ...(row.later_at ? { later_messages: laterMessages(db, id, row.later_at) } : {}) } : {}),
     timeline_revision: representation(timeline).etag, messages, related, refs };
   return { ticket, messages, refs, timeline };
 }
@@ -99,6 +103,18 @@ function health(db: DatabaseSync, cfg: Config): Health[] {
 // The page reads without refining the schema: a database the daemon has not opened since calls exist has no table yet
 const hasCalls = (db: DatabaseSync) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='call_prep'").get() !== undefined;
 
+// The page reads a database the daemon may not have opened since leads exist
+function leadViews(db: DatabaseSync, cfg: Config): LeadView[] {
+  const clients = Object.keys(cfg.clients).filter((client) => cfg.clients[client]!.lead);
+  if (!clients.length || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lead_message'").get()) return [];
+  return clients.map((client) => {
+    const session = db.prepare('SELECT session_id,error FROM lead_session WHERE client=?').get(client);
+    const waiting = db.prepare('SELECT COUNT(*) AS n,MIN(queued_at) AS since FROM lead_message WHERE client=? AND settled_at IS NULL').get(client)!;
+    return { client, session_id: (session?.session_id ?? null) as string | null, waiting: Number(waiting.n), since: waiting.since as string | null,
+      routing: !!db.prepare("SELECT 1 FROM lead_turn WHERE client=? AND state IN ('prepared','admitted')").get(client), error: (session?.error ?? null) as string | null };
+  });
+}
+
 export function readState(db: DatabaseSync, cfg: Config, at = new Date()): OverviewState {
   const day = calendarDay(at);
   const groups: OverviewState['groups'] = { needs_you: [], working: [], waiting_them: [], failed: [], done_today: [], skipped: [] };
@@ -115,7 +131,9 @@ export function readState(db: DatabaseSync, cfg: Config, at = new Date()): Overv
   const cards = (selected: typeof rows) => selected.map((row) => ticketDetail(db, Number(row.id)).ticket)
     .sort((a, b) => Number(b.lifecycle === 'proposed') - Number(a.lifecycle === 'proposed')
       || utc(b.last_activity_at ?? b.created_at).localeCompare(utc(a.last_activity_at ?? a.created_at)) || b.id - a.id);
-  const tickets = cards(rows.filter((row) => row.initiative === null && shown(row, shownSince)));
+  const board = cards(rows.filter((row) => row.initiative === null && shown(row, shownSince)));
+  const aside = (ticket: TicketCard) => !!ticket.later_at && !finished(ticket);
+  const later = board.filter(aside), tickets = board.filter((ticket) => !aside(ticket));
   // Same column function as the session title, so card and title never disagree
   const group: Record<Column, keyof OverviewState['groups']> = { 'Needs you': 'needs_you', Working: 'working', 'Waiting on them': 'waiting_them',
     Failed: 'failed', Done: 'done_today', Skipped: 'skipped' };
@@ -136,12 +154,14 @@ export function readState(db: DatabaseSync, cfg: Config, at = new Date()): Overv
       fresh: made.has(card.id) && !!since && utc(card.created_at) >= since ? 'new' : changed.has(card.id) ? 'updated' : null })));
     return [id, target];
   }));
+  const leads = leadViews(db, cfg);
   const skipped = db.prepare(`SELECT b.id,c.title,c.source,c.account,b.outcome,b.created_at,
     (SELECT t.reason FROM triage_log t WHERE t.batch=b.id ORDER BY t.id DESC LIMIT 1) AS reason FROM batch b JOIN conversation c ON c.id=b.conversation
     WHERE b.outcome IN ('not_on_us','backlog','answered','muted') AND b.cleared_at IS NULL AND COALESCE(b.done_at,b.created_at)>=?
     ORDER BY b.created_at DESC,b.id DESC`).all(shownSince).map((row) => ({
     id: Number(row.id), title: row.title as string | null, source: String(row.source), account: String(row.account),
     outcome: row.outcome as SkippedBatch['outcome'], created_at: String(row.created_at), reason: row.reason as string | null,
+    ...(leads.length && leadClient(db, cfg, Number(row.id)) ? { lead: true } : {}),
     messages: batchMessages(db, Number(row.id)).reverse().map(message),
   }));
   const paused = pausedInputs(db);
@@ -174,7 +194,7 @@ export function readState(db: DatabaseSync, cfg: Config, at = new Date()): Overv
     AND NOT EXISTS (SELECT 1 FROM batch b WHERE b.id=t.batch AND b.outcome='forwarded') ORDER BY at DESC,id DESC`).all()
     .map((row) => ({ id: Number(row.id), batch: row.batch === null ? null : Number(row.batch), at: String(row.at),
       raw: row.raw as string | null, parse_error: row.reason as string | null }));
-  return { tickets_enabled: cfg.tickets.enabled === true, chats_enabled: cfg.chats.enabled === true, day, groups, initiatives, skipped, triaging, agents,
+  return { tickets_enabled: cfg.tickets.enabled === true, chats_enabled: cfg.chats.enabled === true, day, groups, initiatives, skipped, triaging, agents, ...(leads.length ? { leads, later } : {}),
     models: { triage: modelChoice(db, cfg, 'triage'), chat: modelChoice(db, cfg, 'chat'), call: modelChoice(db, cfg, 'call'), options: readModelOptions(db), triage_routes: cfg.triage.providers },
     calls_enabled: cfg.calls.enabled === true, calls: cfg.calls.enabled && hasCalls(db) ? callViews(db, at, cfg.calls.lead_minutes) : [], chat_project: basename(cfg.opencode.directory || ''),
     chat_projects: Object.fromEntries(Object.keys(cfg.clients).map((client) => [client, basename(chatDirectory(cfg, client))])), muted,

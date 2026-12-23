@@ -11,7 +11,7 @@ import { ActionDialog } from './action-dialog.tsx';
 import { ChatDialog } from './chat-dialog.tsx';
 import type { DescribeFile, ListFiles, ReadFile } from './file-viewer.tsx';
 import { Inline, Markdown } from './markdown.tsx';
-import { age, Expand, Field, formatTime, MessageList, Section, TicketCard, Toggle, tones } from './ticket-card.tsx';
+import { age, Expand, Field, formatTime, GiveToLead, MessageList, Section, TicketCard, Toggle, tones } from './ticket-card.tsx';
 import type { Tone } from './ticket-card.tsx';
 import type { useOverview } from './use-overview.ts';
 
@@ -28,7 +28,7 @@ function dropAction(group: Group, dragged: Dragged, chats: boolean): 'start' | '
   if (dragged.kind === 'batch') return group === 'needs_you' ? 'make' : null;
   const { ticket } = dragged;
   if (ticket.lifecycle !== 'proposed' && ticket.lifecycle !== 'active') return null;
-  if (group === 'working') return ticket.lifecycle === 'proposed' && chats ? 'start' : null;
+  if (group === 'working') return ticket.lifecycle === 'proposed' && ticket.lead !== 'you' && chats ? 'start' : null;
   return group === 'done_today' ? 'done' : group === 'skipped' ? 'dismiss' : null;
 }
 
@@ -38,10 +38,11 @@ function BatchCard(props: { batch: SkippedBatch; enabled: boolean; expired: bool
   const key = `batch:${batch.id}:ticket`;
   const muteKey = `batch:${batch.id}:mute`;
   const clearKey = `batch:${batch.id}:clear`;
+  const leadKey = `batch:${batch.id}:lead`;
   const messagesId = useId();
   const fullMessagesId = useId();
   const [messagesOpen, setMessagesOpen] = useState(false);
-  const error = props.errors[key] || props.errors[muteKey] || props.errors[clearKey];
+  const error = props.errors[key] || props.errors[muteKey] || props.errors[clearKey] || props.errors[leadKey];
   return <div data-batch-id={batch.id} draggable={props.enabled}
     onDragStart={(event) => { event.dataTransfer?.setData('text/plain', `batch #${batch.id}`); props.onDrag(true); }} onDragEnd={() => props.onDrag(false)}
     className={cn('relative overflow-hidden rounded-lg border bg-card transition-colors hover:border-foreground/20', props.enabled && 'cursor-grab active:cursor-grabbing', props.selected && 'border-primary/40 bg-accent/40')}>
@@ -76,6 +77,8 @@ function BatchCard(props: { batch: SkippedBatch; enabled: boolean; expired: bool
       <Button type="button" variant="outline" size="icon-sm" className="h-9 w-9 sm:h-8 sm:w-8" aria-label={`Clear batch #${batch.id}`} title="Clear from the board (messages are kept)"
         disabled={props.expired || props.pending.has(clearKey)} onClick={() => { void props.post(clearKey, `/api/batch/${batch.id}/clear`).catch(() => {}); }}><X aria-hidden="true" /></Button>
     </div>}
+    {props.enabled && batch.lead && <div className="grid border-t px-3 py-2"><GiveToLead what={`batch #${batch.id}`} disabled={props.expired || props.pending.has(leadKey)}
+      onGive={(note) => props.post(leadKey, `/api/batch/${batch.id}/lead`, note ? { note } : {})} /></div>}
     <div className="border-t px-2 py-1">
       <Toggle expanded={messagesOpen} controls={messagesId} onClick={() => setMessagesOpen(!messagesOpen)} icon={<MessagesSquare aria-hidden="true" />}>Messages ({batch.messages.length})</Toggle>
     </div>

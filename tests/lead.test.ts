@@ -1,11 +1,13 @@
 import { writeFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { approve } from '../src/core/approval.ts';
 import { loadConfig } from '../src/core/config.ts';
 import { openDb } from '../src/core/db.ts';
 import { ingest } from '../src/core/ingest.ts';
 import * as lead from '../src/core/lead.ts';
 import { batchMessages, close, ticketMessages } from '../src/core/tickets.ts';
+import { readState } from '../src/web/state.ts';
 import { arrive, later, leadFixture, NOW, queue } from './lead-support.ts';
 import { scratch } from './support.ts';
 
@@ -219,3 +221,30 @@ describe('messages not routed in time', () => {
     expect(lead.expireUnrouted(db, 'acme', later(25))).toHaveLength(1);
   });
 });
+
+describe('the page state of a client with a lead', () => {
+  it('lists the lead, keeps tickets put aside off the columns and marks skipped batches', () => {
+    const { db, cfg } = leadFixture();
+    using _ = db;
+    expect(readState(db, { ...cfg, clients: {} } as typeof cfg)).not.toHaveProperty('leads');
+    const job = lead.openJob(db, cfg, 'acme', queue(db, 'davide', ['Rancher']).messages, fields('Rancher'), NOW);
+    lead.putLater(db, job, NOW);
+    lead.assignMessages(db, cfg, 'acme', queue(db, 'davide', ['More']).messages, job, {}, NOW);
+    const noise = queue(db, 'mail', ['Thanks']);
+    lead.skipMessages(db, 'acme', noise.messages, 'Thanks');
+    queue(db, 'group', ['Waiting']);
+    const state = readState(db, cfg);
+    expect(state.leads).toEqual([{ client: 'acme', session_id: null, waiting: 1, since: NOW, routing: false, error: null }]);
+    expect(state.later).toMatchObject([{ id: job, lead: 'job', later_at: NOW }]);
+    expect(Object.values(state.groups).flat()).toEqual([]);
+    expect(state.skipped).toMatchObject([{ id: noise.batch, lead: true }]);
+  });
+
+  it('gives a personal ticket no chat', () => {
+    const { db, cfg } = leadFixture();
+    using _ = db;
+    const id = lead.personalTicket(db, 'acme', queue(db, 'elena', ['Call me']).messages, { title: 'Call Elena', summary: '' }, NOW);
+    expect(() => approve(cfg, db, id)).toThrow('Only you can do this one');
+  });
+});
+

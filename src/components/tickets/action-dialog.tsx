@@ -91,6 +91,9 @@ export function ActionDialog(props: {
   className?: string;
   placeholder?: string;
   safe?: boolean;
+  // Text under the title and the field's label, for an action that is not a close
+  description?: string;
+  field?: string;
   onConfirm: (value: string, mute: MuteChoice) => Promise<unknown>;
 }) {
   const id = useId();
@@ -123,9 +126,9 @@ export function ActionDialog(props: {
     }}>
       <DialogHeader>
         <DialogTitle>{props.title}</DialogTitle>
-        <DialogDescription>{props.discuss ? 'Opens a chat in OpenChamber with the ticket context, to clear your doubts. Nothing is done until you decide there.'
+        <DialogDescription>{props.description ?? (props.discuss ? 'Opens a chat in OpenChamber with the ticket context, to clear your doubts. Nothing is done until you decide there.'
           : only ? 'New messages of this chat are kept but skip triage until the mute ends. Source messages remain unchanged.'
-            : 'Closes the selected work locally. Source messages remain unchanged.'}</DialogDescription>
+            : 'Closes the selected work locally. Source messages remain unchanged.')}</DialogDescription>
       </DialogHeader>
       <form onSubmit={(event) => {
         event.preventDefault();
@@ -138,7 +141,7 @@ export function ActionDialog(props: {
       }} className="space-y-4">
         {!only && <div className="space-y-1.5">
           <div className="flex items-baseline justify-between gap-2">
-            <label htmlFor={id} className="text-sm font-medium">{props.discuss ? 'What to discuss (optional)' : 'Reason (optional)'}</label>
+            <label htmlFor={id} className="text-sm font-medium">{props.field ?? (props.discuss ? 'What to discuss (optional)' : 'Reason (optional)')}</label>
             <span aria-hidden="true" className="text-xs tabular-nums text-muted-foreground">{value.length}/{limit}</span>
           </div>
           <Textarea ref={field} id={id} value={value} onChange={(event) => setValue(event.target.value)} maxLength={limit}

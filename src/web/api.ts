@@ -6,6 +6,7 @@ import { transaction } from '../core/db.ts';
 import { markSeen, readGuide, readInitiatives, requestExplainer, requestRefresh, setDismissed, setFlagged } from '../core/initiative-state.ts';
 import { retry, startNow } from '../core/jobs.ts';
 import { requestModelOptions, saveSetting } from '../core/settings.ts';
+import { giveBatch, giveTicket, putLater, resumeTicket, stopJob } from '../core/lead.ts';
 import { clearBatch, clearTicket, close, dismiss, makeTicket, mute, MUTE_MAX_MINUTES, muteBatch, muteTicket, pauseInput, restoreTicket, TicketError } from '../core/tickets.ts';
 import { HttpError, instance, withDatabase } from './instance.ts';
 import type { WebInstance } from './instance.ts';
@@ -289,7 +290,7 @@ export async function actionPost(request: Request, scope: 'ticket' | 'batch' | '
     const current = instance();
     guardPost(request.headers, current);
     const value = validId(id);
-    const schema = scope === 'ticket' && action === 'chat' ? note : scope === 'ticket' && action === 'discuss' ? question : scope === 'ticket' && ['dismiss', 'close'].includes(action) ? reason
+    const schema = scope === 'ticket' && action === 'chat' ? note : scope === 'ticket' && action === 'discuss' || (scope === 'ticket' || scope === 'batch') && action === 'lead' ? question : scope === 'ticket' && ['dismiss', 'close'].includes(action) ? reason
       : scope === 'batch' && action === 'mute' ? muteFor : scope === 'ticket' && action === 'chat-file' ? fileBody : scope === 'ticket' && action === 'chat-file-info' ? fileInfo : empty;
     const input = await body(request, schema) as { note?: string; reason?: string; mute_minutes?: number | null; mute_hours?: number | null; minutes?: number | null; hours?: number | null; path?: string; download?: boolean };
     if (!current.config.tickets.enabled) throw new HttpError(409, 'tickets.disabled', 'Tickets disabled');
@@ -303,12 +304,18 @@ export async function actionPost(request: Request, scope: 'ticket' | 'batch' | '
       if (scope === 'ticket' && action === 'chat') return { ticket: approve(current.config, db, value, input.note!) };
       if (scope === 'ticket' && action === 'discuss') return { ticket: approve(current.config, db, value, input.note ?? '', true) };
       if (scope === 'ticket' && action === 'dismiss') {
-        dismiss(db, value, input.reason ?? '');
+        // On a lead's job this is Stop: the turn under way is interrupted too
+        if (db.prepare('SELECT 1 FROM ticket WHERE id=? AND lead IS NOT NULL').get(value)) stopJob(db, value, input.reason ?? '');
+        else dismiss(db, value, input.reason ?? '');
         const muted = inMinutes(input.mute_minutes, input.mute_hours);
         if (muted !== undefined) muteTicket(db, value, muted);
         return { ticket: value };
       }
       if (scope === 'ticket' && action === 'close') return { ticket: close(db, value, input.reason ?? '') };
+      if (scope === 'ticket' && action === 'later') return { ticket: putLater(db, value) };
+      if (scope === 'ticket' && action === 'resume') return { ticket: resumeTicket(db, value) };
+      if (scope === 'ticket' && action === 'lead') return { ticket: giveTicket(db, current.config, value, input.note) };
+      if (scope === 'batch' && action === 'lead') return { batch: giveBatch(db, current.config, value, input.note) };
       if (scope === 'ticket' && action === 'clear') return { ticket: clearTicket(db, value) };
       if (scope === 'ticket' && action === 'restore') return { ticket: restoreTicket(db, value) };
       if (scope === 'ticket' && action === 'start-now') {
