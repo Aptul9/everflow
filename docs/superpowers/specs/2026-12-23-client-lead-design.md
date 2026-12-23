@@ -1,6 +1,6 @@
 ---
 created: 2026-12-23
-status: draft, waiting for owner approval
+status: approved 2026-12-23
 repo: Aptul9/everflow, base main (4267865)
 ---
 
@@ -164,7 +164,7 @@ A job is a normal ticket with a normal chat: same `#` number, title prefix, STAT
 
 **What a job may do before Antonio answers.** The brief says that no one has approved the job yet. Until Antonio says yes in the chat, it reads, investigates and drafts; it sends nothing and changes nothing outside its own scratch files: no push, pull request, comment, ticket, cluster, cloud or shared document. After his yes, his normal rules apply to what he approved.
 
-**When a job finishes by itself.** Until Antonio has written in the job's chat, `STATUS: done` does not close it. The card goes to Needs you as **Ready to close**, with the report line, and Done closes it. Once he has written there, `done` closes the job as today. (Owner to confirm.)
+**When a job finishes by itself.** Until Antonio has written in the job's chat, `STATUS: done` does not close it. The card goes to Needs you as **Ready to close**, with the report line, and Done closes it. Once he has written there, `done` closes the job as today.
 
 **When Antonio answers in the source chat himself.** Today a queued input is withdrawn when he wrote later in the same conversation. That is off for jobs of a lead client: one chat feeds several jobs, and his reply about one would drop unread input of the others. The input is delivered with his reply quoted, and the job checks whether it is already answered.
 
