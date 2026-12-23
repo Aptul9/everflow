@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { enqueue, healthOk } from './jobs.ts';
-import { leadClient, queueForLead, syncLeads } from './lead.ts';
+import { leadClient, noteForwards, queueForLead, syncLeads } from './lead.ts';
 import { syncNow } from './retitle.ts';
 import { assessmentPayload, attachBatch, batchPaused, messageVersions, pausedInputs, route } from './tickets.ts';
 import { utc } from './time.ts';
@@ -328,6 +328,12 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
         const id = enqueue(db, 'forward', `forward:ticket:${ticket}:${seq}`, { batch_ids: ids }, ticket);
         scheduled.add(id);
         for (const batch of ids) db.prepare("UPDATE batch SET outcome='forward' WHERE id=?").run(batch);
+      }
+      // A note for a job goes with its input; one without input opens a turn of its own
+      for (const ticket of noteForwards(db)) {
+        if (inputChain(db, ticket)) continue;
+        const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM job').get()!.seq);
+        scheduled.add(enqueue(db, 'forward', `forward:ticket:${ticket}:${seq}`, { batch_ids: [] }, ticket));
       }
     }
     return [...scheduled];

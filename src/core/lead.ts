@@ -273,6 +273,9 @@ export function noteForJob(db: DatabaseSync, ticket: number, text: string, at?: 
   db.prepare('INSERT INTO lead_note(ticket,text,at) VALUES (?,?,?)').run(ticket, text.trim(), utc(at));
 }
 
+export const noteForwards = (db: DatabaseSync) => db.prepare(`SELECT DISTINCT n.ticket FROM lead_note n JOIN ticket t ON t.id=n.ticket WHERE n.turn IS NULL
+  AND t.lifecycle='active' AND t.approved_at IS NOT NULL AND t.later_at IS NULL ORDER BY n.ticket`).all().map((row) => Number(row.ticket));
+
 const inputLeft = (db: DatabaseSync, ticket: number) => db.prepare('SELECT id FROM batch WHERE ticket=?').all(ticket)
   .some((batch) => batchMessages(db, Number(batch.id)).some((message) => !message.sender_is_me));
 
@@ -329,6 +332,23 @@ export function joinJobs(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: st
     noteForJob(db, target, `Job #${source} "${from.title}" was the same work and is now part of this one.${from.report_line ? ` Its last report: ${from.report_line}` : ''}`, now);
     return target;
   });
+}
+
+// A job no one has approved: opened by the lead, or a ticket of its client without Antonio's Start
+export const selfStarted = (db: DatabaseSync, ticket: Pick<Ticket, 'id' | 'lead'>) => ticket.lead === 'job'
+  && !db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(`approval:ticket:${ticket.id}`);
+
+export const pendingNotes = (db: DatabaseSync, ticket: number) => db.prepare('SELECT id,text FROM lead_note WHERE ticket=? AND turn IS NULL ORDER BY id').all(ticket)
+  .map((row) => ({ id: Number(row.id), text: String(row.text) }));
+
+// What the lead wrote for the messages of these batches
+export const batchNotes = (db: DatabaseSync, batches: readonly number[]) => db.prepare(`SELECT DISTINCT note FROM lead_message WHERE note IS NOT NULL
+  AND batch IN (SELECT value FROM json_each(?)) ORDER BY settled_at`).all(JSON.stringify([...batches])).map((row) => String(row.note));
+
+// Antonio's own messages in the chats that feed a job, after a moment: he may have answered by himself
+export function ownReplies(db: DatabaseSync, ticket: number, since: string): Message[] {
+  return (db.prepare(`SELECT * FROM message WHERE sender_is_me=1 AND sent_at>? AND conversation IN (SELECT conversation FROM batch WHERE ticket=?)
+    ORDER BY sent_at DESC,id DESC LIMIT 20`).all(utc(since), ticket) as unknown as Message[]).reverse();
 }
 
 export type UpdateKind = 'scope' | 'overlap' | 'done';

@@ -237,8 +237,12 @@ export type RelatedMessage = Message & { conversation_title: string | null };
 
 // Oldest first. omitted: the ticket's own messages left out. Without input (a ticket made by hand) the newest own messages stand in.
 export function briefMessages(db: DatabaseSync, ticket: number): { messages: Message[]; omitted: number } {
-  const all = ticketMessages(db, ticket);
-  const input = (db.prepare(`SELECT m.* FROM batch b JOIN message m ON m.batch=b.id
+  // A lead's job has no conversation links: the stretch before its input comes from the chats its batches came from
+  const lead = db.prepare('SELECT lead FROM ticket WHERE id=?').get(ticket)?.lead;
+  const all = lead ? ticketConversations(db, ticket) : ticketMessages(db, ticket);
+  const input = (hasShares(db) ? db.prepare(`SELECT m.* FROM batch b JOIN message m ON m.batch=b.id WHERE b.ticket=?1 AND COALESCE(b.outcome,'') NOT IN ('answered','backlog','historical')
+    UNION SELECT m.* FROM batch b JOIN lead_share s ON s.batch=b.id JOIN message m ON m.id=s.message WHERE b.ticket=?1`).all(ticket) as unknown as Message[]
+    : db.prepare(`SELECT m.* FROM batch b JOIN message m ON m.batch=b.id
     WHERE b.ticket=? AND COALESCE(b.outcome,'') NOT IN ('answered','backlog','historical')`).all(ticket) as unknown as Message[])
     .sort((a, b) => utc(a.sent_at).localeCompare(utc(b.sent_at)) || a.id - b.id).slice(-INPUT_MESSAGES);
   if (!input.length) {
@@ -251,7 +255,14 @@ export function briefMessages(db: DatabaseSync, ticket: number): { messages: Mes
   const stretch = all.filter((message) => !taken.has(message.id) && utc(message.sent_at) >= from && utc(message.sent_at) <= first).slice(-STRETCH_MESSAGES);
   const messages = [...stretch, ...input].sort((a, b) => utc(a.sent_at).localeCompare(utc(b.sent_at)) || a.id - b.id);
   const shown = new Set(messages.map((message) => message.id));
+  if (lead) return { messages, omitted: ticketMessages(db, ticket).filter((message) => !shown.has(message.id)).length };
   return { messages, omitted: all.filter((message) => !shown.has(message.id)).length };
+}
+
+function ticketConversations(db: DatabaseSync, ticket: number): Message[] {
+  return (db.prepare(`SELECT m.* FROM message m WHERE m.conversation IN (SELECT conversation FROM batch WHERE ticket=?1
+    UNION SELECT conversation FROM ticket_conversation WHERE ticket=?1 AND kind IN ('primary','linked'))`).all(ticket) as unknown as Message[])
+    .sort((a, b) => utc(a.sent_at).localeCompare(utc(b.sent_at)) || a.id - b.id);
 }
 
 // The messages picked for the ticket, oldest first; none on an instance that never ran the picker
