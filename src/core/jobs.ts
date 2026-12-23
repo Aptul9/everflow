@@ -123,16 +123,16 @@ export function enqueue(db: DatabaseSync, kind: JobKind, key: string, payload: J
   });
 }
 
-// A collector parked on a completed reply without a valid STATUS. It holds the ticket's input but not its sync, which reads
-// the chat on: a later reply with a valid STATUS settles it (chat.ts finishReport)
-const unreadReport = (job: string) => `(${job}.kind='collect' AND ${job}.state='parked' AND json_type(${job}.payload,'$.invalid_result')='object')`;
+// A parked collector holds the ticket's input but not its sync, which reads the chat on: a later reply with a valid STATUS
+// settles one parked on a reply without it or on a spent recovery budget (chat.ts finishReport)
+const parkedCollector = (job: string) => `(${job}.kind='collect' AND ${job}.state='parked')`;
 
-// reading: SQL condition under which an unread-report collector does not count, true for a sync
+// reading: SQL condition under which a parked collector does not count, true for a sync
 function pendingInputSql(ticket: string, except: string, reading = '0'): string {
   return `(EXISTS (SELECT 1 FROM job input WHERE input.ticket=${ticket} AND input.id<>${except}
       AND input.kind IN ('triage','start_chat','forward','collect')
       AND (input.state IN ('queued','running','parked') OR input.reserved_at IS NOT NULL AND input.turn_id IS NULL)
-      AND NOT (${reading} AND ${unreadReport('input')}))
+      AND NOT (${reading} AND ${parkedCollector('input')}))
     OR EXISTS (SELECT 1 FROM turn WHERE ticket=${ticket} AND state IN ('prepared','admitted','running'))
     OR EXISTS (SELECT 1 FROM batch WHERE ticket=${ticket} AND state IN ('pending','prepared','delivered'))
     OR EXISTS (SELECT 1 FROM message m JOIN ticket_conversation l ON l.conversation=m.conversation
@@ -164,7 +164,7 @@ export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string,
       AND NOT EXISTS (SELECT 1 FROM ordered earlier WHERE earlier.ticket=j.ticket
         AND (earlier.fifo<j.fifo OR earlier.fifo=j.fifo AND earlier.id<j.id)
         AND earlier.state IN ('queued','running','parked')
-        AND NOT (j.kind='sync' AND ${unreadReport('earlier')})
+        AND NOT (j.kind='sync' AND ${parkedCollector('earlier')})
         ${options.runtime ? "AND (earlier.kind NOT IN ('sync','archive','purge') OR earlier.state='running')" : ''})
       AND (j.kind<>'triage' OR ?<?)
       AND (j.kind NOT IN ('start_chat','forward') OR j.reserved_at IS NOT NULL OR j.turn_id IS NOT NULL OR ?<? OR json_extract(j.payload,'$.force')=1)
