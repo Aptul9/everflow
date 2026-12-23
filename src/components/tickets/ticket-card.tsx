@@ -260,7 +260,7 @@ const leadLabels = { job: ['lead', 'Opened and fed by the client\'s lead'], you:
 
 // Hands the messages of a card or a skipped batch to the client's lead, with a note
 export function GiveToLead(props: { what: string; wide?: boolean; disabled: boolean; onGive: (note: string) => Promise<unknown> }) {
-  return <ActionDialog label={`Give ${props.what} to the lead`} display="Give to lead" title={`Give ${props.what} to the lead`} confirm="Give to lead" safe size="sm"
+  return <ActionDialog label={`Give ${props.what} to the lead`} display={props.wide === false ? 'To lead' : 'Give to lead'} title={`Give ${props.what} to the lead`} confirm="Give to lead" safe size="sm"
     description="The lead puts the messages on the job they belong to, or opens one. This card closes." field="Note for the lead (optional)" placeholder="What this is about, or the job it belongs to"
     icon={<Route aria-hidden="true" />} className={cn('h-9 min-w-0 sm:h-8', props.wide && 'col-span-2')} disabled={props.disabled} onConfirm={(note) => props.onGive(note.trim())} />;
 }
