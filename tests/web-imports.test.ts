@@ -30,13 +30,13 @@ function webGraph() {
   const paths = [
     'src/web/api.ts', 'src/web/state.ts', 'src/web/message-attachment.ts', 'src/app/api/message/[id]/attachment/[index]/route.ts', 'src/web/instance.ts', 'src/web/login.ts', 'src/lib/web-types.ts', 'src/lib/utils.ts',
     'src/app/login/page.tsx', 'src/components/login-form.tsx',
-    'src/core/approval.ts', 'src/core/db.ts', 'src/core/jobs.ts', 'src/core/tickets.ts', 'src/core/time.ts', 'src/core/policy.ts', 'src/core/settings.ts', 'src/core/initiative-state.ts', 'src/core/calls.ts', 'src/app/api/call/[action]/route.ts',
+    'src/core/approval.ts', 'src/core/db.ts', 'src/core/jobs.ts', 'src/core/tickets.ts', 'src/core/time.ts', 'src/core/policy.ts', 'src/core/settings.ts', 'src/core/initiative-state.ts', 'src/core/calls.ts', 'src/core/lead.ts', 'src/app/api/call/[action]/route.ts',
     'src/app/page.tsx', 'src/app/layout.tsx', 'src/app/globals.css', 'src/app/api/state/route.ts', 'src/app/api/ticket/[id]/route.ts', 'src/app/api/ticket/[id]/[action]/route.ts',
     'src/app/overview/page.tsx', 'src/app/api/initiatives/route.ts', 'src/app/api/initiatives/[action]/route.ts', 'src/components/initiatives/initiatives-page.tsx',
     'src/app/overview/[id]/page.tsx', 'src/app/api/guide/[id]/route.ts', 'src/app/api/guide/[id]/[action]/route.ts',
     ...['guide-page', 'dependency-graph', 'glossed', 'diagram', 'sources'].map((name) => `src/components/initiatives/${name}.tsx`),
     'src/app/api/client-chat/[client]/[action]/route.ts', 'src/components/initiatives/client-chat.tsx', 'src/components/tickets/chat-frame.tsx',
-    'src/app/api/batch/[id]/ticket/route.ts', 'src/app/api/batch/[id]/mute/route.ts', 'src/app/api/batch/[id]/clear/route.ts', 'src/app/api/conversation/[id]/unmute/route.ts', 'src/app/api/input/route.ts', 'src/app/api/setting/route.ts', 'src/app/api/job/[id]/retry/route.ts',
+    'src/app/api/batch/[id]/ticket/route.ts', 'src/app/api/batch/[id]/mute/route.ts', 'src/app/api/batch/[id]/clear/route.ts', 'src/app/api/batch/[id]/lead/route.ts', 'src/app/api/conversation/[id]/unmute/route.ts', 'src/app/api/input/route.ts', 'src/app/api/setting/route.ts', 'src/app/api/job/[id]/retry/route.ts',
     ...['action-dialog', 'chat-dialog', 'file-viewer', 'document-preview', 'markdown', 'pipeline', 'ticket-board', 'ticket-card', 'ticket-columns', 'use-overview'].map((name) => `src/components/tickets/${name}.${name === 'use-overview' ? 'ts' : 'tsx'}`),
     ...['alert', 'badge', 'button', 'card', 'checkbox', 'dialog', 'input', 'popover', 'scroll-area', 'separator', 'tabs', 'textarea'].map((name) => `src/components/ui/${name}.tsx`),
   ];
