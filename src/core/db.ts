@@ -29,7 +29,7 @@ const callTable = `CREATE TABLE IF NOT EXISTS call_prep (
 // in a second job, updates from job chats to the lead and notes from the lead to a job
 const leadTables = `
 CREATE TABLE IF NOT EXISTS lead_session (
-  client TEXT PRIMARY KEY, session_id TEXT, error TEXT, failures INTEGER NOT NULL DEFAULT 0, next_at TEXT, unreachable_at TEXT, updated_at TEXT NOT NULL);
+  client TEXT PRIMARY KEY, session_id TEXT, generation INTEGER NOT NULL DEFAULT 1, error TEXT, failures INTEGER NOT NULL DEFAULT 0, next_at TEXT, unreachable_at TEXT, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lead_turn (
   id INTEGER PRIMARY KEY, client TEXT NOT NULL, session_id TEXT NOT NULL, prompt_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL,
   reminder INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL CHECK (state IN ('prepared','admitted','done','failed','cancelled')),

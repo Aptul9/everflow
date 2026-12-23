@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { parseCommand } from '../src/cli.ts';
 import { prepareStart } from '../src/core/db.ts';
-import { leadPass } from '../src/core/lead-chat.ts';
+import { leadPass, RENEW_TURNS } from '../src/core/lead-chat.ts';
 import * as lead from '../src/core/lead.ts';
 import { connect } from '../src/core/opencode.ts';
 import { later, leadFixture, NOW, queue } from './lead-support.ts';
@@ -30,7 +30,7 @@ describe('the lead chat', () => {
     await using f = await fixture();
     const first = queue(f.db, 'davide', ['Rancher review']);
     await f.pass();
-    expect([...f.peer.sessions.values()]).toMatchObject([{ title: 'Lead acme', metadata: { everflow: { lead: 'acme' } } }]);
+    expect([...f.peer.sessions.values()]).toMatchObject([{ title: 'Lead acme', metadata: { everflow: { lead: 'acme:1' } } }]);
     expect(f.prompts()).toHaveLength(1);
     expect(f.prompts()[0]!.text).toContain('You are the lead for the client acme');
     expect(f.prompts()[0]!.text).toContain(`MESSAGE ${first.messages[0]}`);
@@ -45,6 +45,23 @@ describe('the lead chat', () => {
     expect(f.prompts()[1]!.text).not.toContain('You are the lead for the client acme');
     expect(f.prompts()[1]!.text).toContain(`New messages to route: ${second.messages[0]}, ${third.messages[0]}.`);
     expect(f.db.prepare('SELECT COUNT(*) AS n FROM turn').get()!.n).toBe(0);
+  });
+
+  it('goes on in a new briefed chat after enough deliveries and archives the old one', async () => {
+    await using f = await fixture();
+    for (let round = 0; round <= RENEW_TURNS; round++) {
+      const { messages } = queue(f.db, 'davide', [`Message ${round}`]);
+      await f.pass();
+      settle(f.db, messages);
+      f.peer.finish(round < RENEW_TURNS ? 'ses_1' : 'ses_2', f.prompts().at(-1)!.id, 'Done');
+      f.peer.sessions.get(round < RENEW_TURNS ? 'ses_1' : 'ses_2')!.time.idle = Date.now() + 1_000;
+      await f.pass();
+    }
+    expect(f.peer.sessions.size).toBe(2);
+    expect(f.peer.sessions.get('ses_1')!.time.archived).toBeDefined();
+    expect(f.prompts()).toHaveLength(RENEW_TURNS + 1);
+    expect(f.prompts().at(-1)!.text).toContain('You are the lead for the client acme');
+    expect(f.db.prepare('SELECT session_id,generation FROM lead_session').get()).toEqual({ session_id: 'ses_2', generation: 2 });
   });
 
   it('contacts nobody without something to route', async () => {

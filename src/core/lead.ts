@@ -173,8 +173,15 @@ function give(db: DatabaseSync, rows: readonly QueuedMessage[], ticket: Ticket, 
   }
 }
 
+// Longer notes did the job's own thinking in the replay; its agent reads the messages itself
+export const NOTE_CHARS = 300;
+function checkNote(note?: string): void {
+  if (note && note.trim().length > NOTE_CHARS) throw invalid(`The note has ${note.trim().length} characters, at most ${NOTE_CHARS}: only what the job cannot see in its messages`);
+}
+
 export function assignMessages(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, messages: readonly number[], ticket: number,
   options: { note?: string; urgent?: boolean } = {}, at?: string): number {
+  checkNote(options.note);
   return transaction(db, () => {
     const now = utc(at);
     const rows = queued(db, client, messages);
@@ -192,6 +199,7 @@ export interface JobFields { title: string; summary: string; ask: string; note?:
 export function openJob(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, messages: readonly number[], fields: JobFields, at?: string): number {
   const title = fields.title.trim().slice(0, 200);
   if (!title) throw invalid('A job needs a title');
+  checkNote(fields.note);
   return transaction(db, () => {
     const now = utc(at);
     const rows = queued(db, client, messages);

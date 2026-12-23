@@ -120,6 +120,8 @@ Each delivery to the lead holds:
 
 The job list is built from the database for every delivery, so the lead never depends on its own memory, and a compacted or replaced session continues without a handover.
 
+After 20 deliveries a new chat takes over with the full brief and the old one is archived: every turn reads its whole chat again, and in the replay one chat of 210 turns read 174 million cached tokens.
+
 One delivery runs at a time. Messages that arrive meanwhile go together in the next one. Lead turns use no `turn_concurrency` slot, so four busy jobs never hold up routing.
 
 ### 5. The lead's commands

@@ -16,6 +16,8 @@ import { utc } from './time.ts';
 // The lead's chat: one ordinary session per client. Each pass follows the delivery under way or sends the next one.
 
 const EARLIER = 10;
+// Every turn reads the whole chat again, and nothing the lead needs lives only there: a new chat takes over after this many deliveries
+export const RENEW_TURNS = 20;
 interface LeadTurn { id: number; client: string; session_id: string; prompt_id: string; text: string; reminder: number; state: 'prepared' | 'admitted' | 'done' | 'failed' | 'cancelled' }
 interface LeadUpdate { id: number; ticket: number; kind: string; text: string }
 
@@ -47,15 +49,17 @@ How to route:
 - One job is one piece of work with one result: a review, a document to update, a question to answer, a fix. The same work has one job, whatever chat, mail or person it comes from.
 - Read the job list first. Give a message to an existing job when it continues, answers, corrects or repeats that work, or brings news the job needs, even from another conversation or person. A conversation can feed many jobs, so the conversation alone decides nothing.
 - Look at the messages of one delivery together before opening jobs. Several requests about the same document, system review or package that will be handled and answered as one are one job.
+- A job is as wide as its ask, not as wide as its system or project. Work with a result of its own, such as a firewall change, a quota request or a review found on the way, is a new job; name the first one with --related.
+- When a new message shows that an earlier one belongs with it, move the earlier one too. Example: a question whether a document is up to date, then the request to update it, are one job.
 - Open a new job for a different result. When unsure between two jobs, read them with ticket show. When unsure whether something is new, prefer the existing job and say so in --note.
 - A message with two separate requests can go to two jobs: name it in both commands.
 - A job closed as dismissed was stopped by Antonio: its closing reason says why. Do not reopen or repeat the same request unless something new is asked.
 - What only Antonio can do (call someone, join a meeting, say whether he is there) is lead you, not a job.
-- --urgent only when production is down, a deadline is today or someone is blocked now.
+- --urgent wakes a job Antonio put aside on purpose, so it is rare: production down, or a deadline within hours that the message states. Someone waiting for an answer, a reminder or "asap" is not urgent.
 - Skip what asks nothing of him and changes nothing for a job. When a message is only context for a job, assign it.
 - Two jobs turn out to be the same work: join them.
 
-Titles say what the job is in a few words, client system first, readable at a glance. The summary is at most two short sentences: who wants what, by when. The ask is the request in one sentence. --note tells the job's agent what it cannot see in the messages: a link to another job, a correction.
+Titles say what the job is in a few words, client system first, readable at a glance. The summary is at most two short sentences: who wants what, by when. The ask is the request in one sentence. --note is optional, at most two short sentences: only what the job's agent cannot see in its messages, such as a link to another job. No analysis, no plan, no proposed answer, no repeat of the messages: that is the job's work.
 
 Every message of a delivery must be named in a command before you end your turn. One left out is sent back to you once and after ${ROUTE_MINUTES} minutes becomes a card marked Not routed. Then end with one or two lines on what went where. No STATUS line: this chat belongs to no ticket.
 
@@ -126,7 +130,7 @@ async function clientPass(cfg: Config, db: DatabaseSync, client: string, options
   const now = () => utc(options.now?.());
   const health = `jobs:lead:${client}`;
   db.prepare('INSERT OR IGNORE INTO lead_session(client,updated_at) VALUES (?,?)').run(client, now());
-  const saved = () => db.prepare('SELECT * FROM lead_session WHERE client=?').get(client)! as { session_id: string | null; failures: number; next_at: string | null; unreachable_at: string | null };
+  const saved = () => db.prepare('SELECT * FROM lead_session WHERE client=?').get(client)! as { session_id: string | null; failures: number; next_at: string | null; unreachable_at: string | null; generation: number };
   const active = () => db.prepare("SELECT * FROM lead_turn WHERE client=? AND state IN ('prepared','admitted') ORDER BY id LIMIT 1").get(client) as unknown as LeadTurn | undefined;
   const news = () => db.prepare('SELECT id,ticket,kind,text FROM lead_update WHERE client=? AND turn IS NULL ORDER BY id').all(client) as unknown as LeadUpdate[];
   const release = (turn: number) => db.prepare('UPDATE lead_message SET turn=NULL WHERE turn=? AND settled_at IS NULL').run(turn);
@@ -168,12 +172,20 @@ async function clientPass(cfg: Config, db: DatabaseSync, client: string, options
     try {
       const peer = options.peer();
       let session = saved().session_id;
+      const spent = session && !turn && due() && Number(db.prepare("SELECT COUNT(*) AS n FROM lead_turn WHERE session_id=? AND state<>'cancelled'").get(session)!.n) >= RENEW_TURNS;
+      // Not while Antonio has a turn of his own running in it
+      if (spent && !await peer.running(session!, options.signal)) {
+        await peer.archive(session!, true, options.signal);
+        db.prepare('UPDATE lead_session SET session_id=NULL,generation=generation+1,updated_at=? WHERE client=?').run(now(), client);
+        session = null;
+      }
       if (!session) {
+        const tag = `${client}:${saved().generation}`;
         const store = daemonStore(db), directory = clientDirectory(cfg, client);
         mkdirSync(directory, { recursive: true });
         // A create whose answer was lost left the chat there under its tag
-        session = await peer.findLead(store, client, directory, options.signal)
-          ?? (await peer.createSession(leadTitle(client), { store_id: store, lead: client }, options.signal, modelChoice(db, cfg, 'chat'), directory)).id;
+        session = await peer.findLead(store, tag, directory, options.signal)
+          ?? (await peer.createSession(leadTitle(client), { store_id: store, lead: tag }, options.signal, modelChoice(db, cfg, 'chat'), directory)).id;
         db.prepare('UPDATE lead_session SET session_id=?,updated_at=? WHERE client=?').run(session, now(), client);
       }
       if (!turn && due()) turn = send(session, waitingMessages(db, client), news(), false);

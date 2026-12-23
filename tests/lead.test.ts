@@ -85,6 +85,14 @@ describe('settling messages', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM ticket').get()!.n).toBe(1);
   });
 
+  it('refuses a note that does the work of the job', () => {
+    const { db, cfg } = leadFixture();
+    using _ = db;
+    const { messages } = queue(db, 'davide', ['Rancher review']);
+    expect(() => lead.openJob(db, cfg, 'acme', messages, { ...fields('Rancher'), note: 'x'.repeat(301) }, NOW)).toThrow('at most 300');
+    expect(lead.waitingMessages(db, 'acme')).toHaveLength(1);
+  });
+
   it('refuses another client\'s ticket and a message it was not given', () => {
     const { db, cfg } = leadFixture();
     using _ = db;
