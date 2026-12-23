@@ -3,8 +3,9 @@ import { z } from 'zod';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { enqueue, healthOk } from './jobs.ts';
+import { leadClient, queueForLead, syncLeads } from './lead.ts';
 import { syncNow } from './retitle.ts';
-import { assessmentPayload, attachBatch, batchPaused, pausedInputs, route } from './tickets.ts';
+import { assessmentPayload, attachBatch, batchPaused, messageVersions, pausedInputs, route } from './tickets.ts';
 import { utc } from './time.ts';
 
 export class IngestError extends TypeError {
@@ -235,6 +236,7 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
     if (!cfg.tickets.enabled) return [];
     const now = utc(at);
     const scheduled = new Set<number>();
+    syncLeads(db, cfg);
     for (const conversation of db.prepare('SELECT DISTINCT c.id,c.source FROM conversation c JOIN message m ON m.conversation=c.id WHERE m.batch IS NULL ORDER BY c.id').all()) {
       const pending = db.prepare("SELECT id,sent_at,sender_is_me,json_extract(ref,'$.mentions_me') AS mention,json_extract(ref,'$.replies_to_me') AS reply FROM message WHERE conversation=? AND batch IS NULL ORDER BY id").all(conversation.id!);
       const last = pending.map((message) => utc(String(message.sent_at))).sort().at(-1)!;
@@ -243,6 +245,11 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
       if (existing) {
         if (existing.state === 'parked') {
           db.prepare('UPDATE message SET batch=? WHERE conversation=? AND batch IS NULL').run(existing.batch!, conversation.id!);
+          const lead = leadClient(db, cfg, Number(existing.batch));
+          if (lead) {
+            db.prepare('UPDATE job SET payload=?,updated_at=? WHERE id=?').run(JSON.stringify({ batch: Number(existing.batch), lead, message_versions: messageVersions(db, Number(existing.batch)) }), now, existing.id!);
+            continue;
+          }
           const routed = route(db, Number(existing.batch), now, cfg.jobs.reopen_days);
           db.prepare('UPDATE job SET payload=?,updated_at=? WHERE id=?').run(JSON.stringify(assessmentPayload(db, cfg, Number(existing.batch), routed, now)), now, existing.id!);
         }
@@ -254,7 +261,9 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
         WHERE c.id=?`).get(conversation.id!) !== undefined && !pending.some((message) => message.mention === 1 || message.reply === 1);
       // A follow-up in a chat that feeds a running ticket chat always reaches triage, muted or not, which decides whether the chat gets it
       const working = db.prepare(`SELECT 1 FROM ticket_conversation l JOIN ticket t ON t.id=l.ticket WHERE l.conversation=? AND l.kind IN ('primary','linked')
-        AND t.lifecycle='active' AND t.approved_at IS NOT NULL AND t.merged_into IS NULL`).get(conversation.id!) !== undefined;
+        AND t.lifecycle='active' AND t.approved_at IS NOT NULL AND t.merged_into IS NULL`).get(conversation.id!) !== undefined
+        // A lead's jobs have no conversation links: the messages they got say which chats feed them
+        || db.prepare("SELECT 1 FROM batch b JOIN ticket t ON t.id=b.ticket WHERE b.conversation=? AND t.lead='job' AND t.lifecycle='active' AND t.merged_into IS NULL").get(conversation.id!) !== undefined;
       // Antonio's reply as the newest message means he answered it himself: no triage. For a running ticket chat the others' messages are still judged.
       const newest = pending.reduce((latest, message) => utc(String(message.sent_at)) >= utc(String(latest.sent_at)) ? message : latest);
       const own = pending.every((message) => message.sender_is_me === 1) || !working && newest.sender_is_me === 1;
@@ -280,6 +289,17 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
       if (db.prepare("SELECT 1 FROM job WHERE kind='triage' AND json_extract(payload,'$.batch')=? AND state IN ('queued','running','parked')").get(id)) continue;
       // A paused account's input stays pending, untouched, and is routed once the account is back on
       if (batchPaused(db, id, paused)) continue;
+      const lead = leadClient(db, cfg, id);
+      if (lead) {
+        const given = db.prepare("SELECT t.lifecycle FROM batch b JOIN ticket t ON t.id=b.ticket WHERE b.id=? AND b.outcome='routed'").get(id);
+        if (given?.lifecycle === 'active') continue;
+        if (given) { queueForLead(db, lead, id, now); continue; }
+        const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM job').get()!.seq);
+        const used = db.prepare('SELECT 1 FROM job WHERE key=?').get(`triage:batch:${id}`) !== undefined;
+        scheduled.add(enqueue(db, 'triage', `triage:batch:${id}${used ? `:${seq}` : ''}`, { batch: id, lead, message_versions: messageVersions(db, id) }));
+        db.prepare("UPDATE batch SET outcome='triage',ticket=NULL WHERE id=?").run(id);
+        continue;
+      }
       const routed = route(db, id, now, cfg.jobs.reopen_days);
       if (routed.mode === 'closed' || routed.mode === 'forward') continue;
       // A follow-up is judged once the chat's current input is through, against its latest report

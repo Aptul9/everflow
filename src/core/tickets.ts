@@ -55,6 +55,12 @@ export interface Ticket {
   dismissed_by?: string | null;
   // JSON of the state before the Overview refresh closed it
   prior?: string | null;
+  // Client with a lead (core/lead.ts)
+  lead?: 'job' | 'you' | 'unrouted' | null;
+  lead_related?: number | null;
+  later_at?: string | null;
+  owner_wrote_at?: string | null;
+  halt?: string | null;
 }
 
 export interface Message {
@@ -122,8 +128,19 @@ function daysBefore(at: string, days: number): string {
   return new Date(Date.parse(at) - days * 86_400_000).toISOString().replace(/\.\d{3}Z$/, at.slice(19));
 }
 
+// A database the daemon has not opened since leads exist has no table yet
+const shares = new WeakSet<DatabaseSync>();
+function hasShares(db: DatabaseSync): boolean {
+  if (shares.has(db)) return true;
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lead_share'").get()) return false;
+  shares.add(db);
+  return true;
+}
+
+// Its own messages, and those of another job's batch quoted here
 export function batchMessages(db: DatabaseSync, batch: number): Message[] {
-  return (db.prepare('SELECT * FROM message WHERE batch=?').all(batch) as unknown as Message[])
+  return ((hasShares(db) ? db.prepare('SELECT * FROM message WHERE batch=?1 UNION SELECT m.* FROM lead_share s JOIN message m ON m.id=s.message WHERE s.batch=?1')
+    : db.prepare('SELECT * FROM message WHERE batch=?')).all(batch) as unknown as Message[])
     .sort((a, b) => utc(a.sent_at).localeCompare(utc(b.sent_at)) || a.id - b.id);
 }
 
@@ -175,6 +192,8 @@ function messageVersion(message: Message): string {
   return createHash('sha256').update(JSON.stringify([message.id, message.sender, message.sender_name, message.sender_is_me,
     message.sent_at, message.text, message.attachments, message.ref, message.stored_at])).digest('hex');
 }
+
+export const messageVersions = (db: DatabaseSync, batch: number) => batchMessages(db, batch).map((message) => ({ id: message.id, stored_at: message.stored_at, version: messageVersion(message) }));
 
 // settled: parked jobs a report being written resolves
 export function stage(db: DatabaseSync, ticket: number, projection: { exclude_job?: number; exclude_turn?: number; report?: Report | null; lifecycle?: Lifecycle; pending?: boolean;
@@ -247,8 +266,9 @@ export function pickedMessages(db: DatabaseSync, ticket: number): RelatedMessage
 // A chat it only keeps as context (it was closed, merged or relinked) feeds later tickets, not this one.
 export function ticketMessages(db: DatabaseSync, ticket: number): Message[] {
   // Two indexed lookups: an OR across both joins scans every message, once per ticket on every board render
-  return (db.prepare(`SELECT m.* FROM ticket_conversation l JOIN message m ON m.conversation=l.conversation WHERE l.ticket=? AND l.kind IN ('primary','linked')
-    UNION SELECT m.* FROM batch b JOIN message m ON m.batch=b.id WHERE b.ticket=?`).all(ticket, ticket) as unknown as Message[])
+  return (db.prepare(`SELECT m.* FROM ticket_conversation l JOIN message m ON m.conversation=l.conversation WHERE l.ticket=?1 AND l.kind IN ('primary','linked')
+    UNION SELECT m.* FROM batch b JOIN message m ON m.batch=b.id WHERE b.ticket=?1${hasShares(db) ? `
+    UNION SELECT m.* FROM batch b JOIN lead_share s ON s.batch=b.id JOIN message m ON m.id=s.message WHERE b.ticket=?1` : ''}`).all(ticket) as unknown as Message[])
     .sort((a, b) => utc(a.sent_at).localeCompare(utc(b.sent_at)) || a.id - b.id);
 }
 
@@ -299,7 +319,7 @@ function refMatches(db: DatabaseSync, refs: readonly TicketRef[]): number[] {
   const matches = new Set<number>();
   for (const ref of refs) {
     for (const row of db.prepare(`SELECT r.ticket FROM ticket_ref r JOIN ticket t ON t.id=r.ticket
-      WHERE r.kind=? AND r.key=? AND t.lifecycle IN ('proposed','active')`).all(ref.kind, ref.key)) matches.add(Number(row.ticket));
+      WHERE r.kind=? AND r.key=? AND t.lifecycle IN ('proposed','active') AND t.lead IS NULL`).all(ref.kind, ref.key)) matches.add(Number(row.ticket));
   }
   return [...matches].sort((a, b) => a - b);
 }
@@ -346,6 +366,8 @@ export function candidates(db: DatabaseSync, cfg: Config, batch: number, at?: st
   // Customers never share tickets: a batch of a known client only sees that client's tickets
   return (db.prepare('SELECT * FROM ticket ORDER BY id').all() as unknown as Ticket[]).flatMap((ticket) => {
     if (clients.length && (ticket.client === null || !clients.includes(ticket.client))) return [];
+    // Only its lead routes into a lead client's jobs
+    if (ticket.client !== null && cfg.clients[ticket.client]?.lead) return [];
     const open = ticket.lifecycle === 'proposed' || ticket.lifecycle === 'active';
     const sameClient = open && (ticket.client === null ? clients.length === 0 : clients.includes(ticket.client));
     const recent = [ticket.created_at, ticket.last_activity_at, ticket.closed_at].some((stamp) => stamp !== null && utc(stamp) >= cutoff);
@@ -386,6 +408,13 @@ export function route(db: DatabaseSync, batch: number, at?: string, reopenDays =
   return transaction(db, () => {
     const now = utc(at);
     const row = getBatch(db, batch);
+    // Input its lead gave to a job stays there; one a close left unread waits for schedule, which gives it back to the lead
+    const given = row.ticket !== null && row.state === 'pending' && ['routed', 'forward'].includes(String(row.outcome)) ? getTicket(db, row.ticket) : null;
+    if (given?.lead) {
+      const closed = given.lifecycle === 'done' || given.lifecycle === 'dismissed';
+      if (closed) db.prepare("UPDATE batch SET outcome='routed' WHERE id=?").run(batch);
+      return { ticket: given.id, mode: closed ? 'closed' : 'forward', candidates: [], context: [] };
+    }
     const linked = db.prepare("SELECT ticket FROM ticket_conversation WHERE conversation=? AND kind IN ('primary','linked')").get(row.conversation);
     let owner = linked ? getTicket(db, Number(linked.ticket)) : null;
     if (owner?.closed_at && inputAt(db, row, owner.id) <= utc(owner.closed_at) && !owner.merged_into
@@ -808,7 +837,7 @@ export function close(db: DatabaseSync, ticket: number, reason = '', at?: string
   return finishTicket(db, ticket, 'done', reason, at, actor);
 }
 
-export function dismiss(db: DatabaseSync, ticket: number, reason = '', at?: string, actor: 'you' | 'chat' | 'overview chat' = 'you'): number {
+export function dismiss(db: DatabaseSync, ticket: number, reason = '', at?: string, actor: Exclude<Actor, 'overview'> = 'you'): number {
   return finishTicket(db, ticket, 'dismissed', reason, at, actor);
 }
 

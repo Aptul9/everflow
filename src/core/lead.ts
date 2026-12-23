@@ -1,0 +1,393 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { Config } from './config.ts';
+import { transaction } from './db.ts';
+import { enqueue } from './jobs.ts';
+import { attachBatch, batchClients, batchMessages, boardColumn, dismiss, stage, TicketError } from './tickets.ts';
+import type { Message, Ticket } from './tickets.ts';
+import { utc } from './time.ts';
+
+// The lead of a client routes its relevant messages: triage queues them here, the lead's chat settles each one by command,
+// and a settled message is a normal batch of a normal ticket. This module holds the queue and the commands, no network.
+
+export type LeadAction = 'assign' | 'open' | 'you' | 'skip' | 'unrouted';
+export interface QueuedMessage {
+  message: number; client: string; batch: number; queued_at: string; held_seconds: number; turn: number | null;
+  settled_at: string | null; action: LeadAction | null; ticket: number | null; reason: string | null; note: string | null;
+}
+
+export const ROUTE_MINUTES = 15;
+
+const conflict = (message: string) => new TicketError('ticket.conflict', message);
+const invalid = (message: string) => new TicketError('ticket.invalid-input', message);
+
+function ticketRow(db: DatabaseSync, id: number): Ticket {
+  const row = db.prepare('SELECT * FROM ticket WHERE id=?').get(id);
+  if (!row) throw new TicketError('ticket.not-found', `Ticket ${id} not found`);
+  return row as unknown as Ticket;
+}
+
+function clientTicket(db: DatabaseSync, client: string, id: number): Ticket {
+  const row = ticketRow(db, id);
+  if (row.client !== client) throw invalid(`Ticket ${id} is not a ticket of ${client}`);
+  if (row.merged_into !== null) throw conflict(`Ticket ${id} was joined into #${row.merged_into}; use #${row.merged_into}`);
+  return row;
+}
+
+function event(db: DatabaseSync, ticket: number, at: string, kind: 'triage' | 'status' | 'comment' | 'merge', body: string): void {
+  const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM timeline').get()!.seq);
+  db.prepare('INSERT INTO timeline(ticket,at,kind,actor,body,event_key) VALUES (?,?,?,?,?,?)').run(ticket, at, kind, 'lead', body, `lead:${ticket}:${seq}`);
+}
+
+// The one client with a lead a batch belongs to; null sends the batch down the usual path
+export function leadClient(db: DatabaseSync, cfg: Pick<Config, 'clients'>, batch: number): string | null {
+  const clients = batchClients(db, cfg, batch);
+  return clients.length === 1 && cfg.clients[clients[0]!]?.lead ? clients[0]! : null;
+}
+
+// Open tickets of a client whose lead is on are its jobs, made by hand or before the switch included; with the lead off they
+// are ordinary tickets again and what waited for the lead goes back to triage
+export function syncLeads(db: DatabaseSync, cfg: Pick<Config, 'clients'>): void {
+  const on = JSON.stringify(Object.keys(cfg.clients).filter((client) => cfg.clients[client]!.lead));
+  if (on === '[]' && !db.prepare('SELECT 1 FROM ticket WHERE lead IS NOT NULL LIMIT 1').get() && !db.prepare('SELECT 1 FROM lead_message WHERE settled_at IS NULL LIMIT 1').get()) return;
+  transaction(db, () => {
+    db.prepare("UPDATE ticket SET lead='job' WHERE lead IS NULL AND lifecycle IN ('proposed','active') AND client IN (SELECT value FROM json_each(?))").run(on);
+    db.prepare("UPDATE ticket SET lead=NULL,later_at=NULL,halt=NULL WHERE lead IS NOT NULL AND lifecycle IN ('proposed','active') AND client NOT IN (SELECT value FROM json_each(?))").run(on);
+    db.prepare(`UPDATE batch SET outcome='pending' WHERE state='pending' AND outcome='lead'
+      AND id IN (SELECT batch FROM lead_message WHERE settled_at IS NULL AND client NOT IN (SELECT value FROM json_each(?)))`).run(on);
+    db.prepare('DELETE FROM lead_message WHERE settled_at IS NULL AND client NOT IN (SELECT value FROM json_each(?))').run(on);
+  });
+}
+
+// Antonio's own messages are context: they follow the messages around them and need no settling.
+// A message queued again (it was edited) keeps the job it had, so the lead is told where it went the first time.
+export function queueForLead(db: DatabaseSync, client: string, batch: number, at?: string): void {
+  transaction(db, () => {
+    const now = utc(at);
+    db.prepare("UPDATE batch SET state='pending',outcome='lead',ticket=NULL,done_at=NULL WHERE id=?").run(batch);
+    const queue = db.prepare(`INSERT INTO lead_message(message,client,batch,queued_at) VALUES (?,?,?,?)
+      ON CONFLICT(message) DO UPDATE SET client=excluded.client,batch=excluded.batch,queued_at=excluded.queued_at,held_seconds=0,turn=NULL,
+        settled_at=NULL,action=NULL,reason=NULL,note=NULL`);
+    for (const message of batchMessages(db, batch)) if (!message.sender_is_me) queue.run(message.id, client, batch, now);
+  });
+}
+
+function queued(db: DatabaseSync, client: string, messages: readonly number[]): QueuedMessage[] {
+  if (!messages.length) throw invalid('At least one message id is required');
+  return [...new Set(messages)].map((id) => {
+    const row = db.prepare('SELECT * FROM lead_message WHERE message=?').get(id) as unknown as QueuedMessage | undefined;
+    if (!row || row.client !== client) throw invalid(`Message ${id} was not given to the lead of ${client}`);
+    if (db.prepare('SELECT batch FROM message WHERE id=?').get(id)?.batch !== row.batch && !row.settled_at) {
+      throw conflict(`Message ${id} was edited after this delivery and will be delivered again; leave it out`);
+    }
+    return row;
+  });
+}
+
+const openRow = (row: QueuedMessage) => row.settled_at === null || row.action === 'skip';
+
+function refuseUnrouted(rows: readonly QueuedMessage[]): void {
+  const late = rows.find((row) => row.action === 'unrouted');
+  if (late) throw conflict(`Message ${late.message} waited more than ${ROUTE_MINUTES} minutes and is now ticket #${late.ticket} (Not routed); use lead move to take it from there`);
+}
+
+interface Placement { ticket: number | null; state: 'pending' | 'done'; outcome: string }
+
+// Gives the messages to a ticket as batches. A batch given away whole keeps its identity; part of one, or one a chat already
+// received (fresh), moves to a new batch, since a turn's input never changes. Own messages follow the last message around them.
+function place(db: DatabaseSync, messages: readonly number[], to: Placement, now: string, fresh = false): void {
+  const groups = new Map<number, number[]>();
+  for (const id of messages) {
+    const batch = Number(db.prepare('SELECT batch FROM message WHERE id=?').get(id)!.batch);
+    groups.set(batch, [...groups.get(batch) ?? [], id]);
+  }
+  for (const [source, named] of groups) {
+    const rest = batchMessages(db, source).filter((message) => !named.includes(message.id));
+    const whole = rest.every((message) => !!message.sender_is_me);
+    let target = source;
+    if (!whole || fresh) {
+      const conversation = db.prepare('SELECT conversation FROM batch WHERE id=?').get(source)!.conversation!;
+      target = Number(db.prepare("INSERT INTO batch(conversation,state,created_at,outcome) VALUES (?,'pending',?,'lead')").run(conversation, now).lastInsertRowid);
+      for (const id of whole ? [...named, ...rest.map((message) => message.id)] : named) db.prepare('UPDATE message SET batch=? WHERE id=?').run(target, id);
+      // Nothing left to send of an input that waited: its queued forward finds it corrected and sends without it
+      if (whole) db.prepare("UPDATE batch SET state='done',outcome='corrected',done_at=? WHERE id=? AND state='pending'").run(now, source);
+    }
+    db.prepare('UPDATE batch SET ticket=?,state=?,outcome=?,done_at=? WHERE id=?').run(to.ticket, to.state, to.outcome, to.state === 'done' ? now : null, target);
+    for (const id of named) db.prepare('UPDATE lead_message SET batch=? WHERE message=?').run(target, id);
+    if (to.ticket !== null) attachBatch(db, target, to.ticket, now);
+  }
+}
+
+// The second request in a message that already has its job: the other ticket quotes it, the first stays its owner
+export function shareMessages(db: DatabaseSync, messages: readonly number[], to: Placement & { ticket: number }, at?: string): void {
+  transaction(db, () => {
+    const now = utc(at);
+    const conversations = new Map<number, number[]>();
+    for (const id of messages) {
+      if (db.prepare('SELECT 1 FROM lead_share s JOIN batch b ON b.id=s.batch WHERE s.message=? AND b.ticket=?').get(id, to.ticket)) continue;
+      const conversation = Number(db.prepare('SELECT conversation FROM message WHERE id=?').get(id)!.conversation);
+      conversations.set(conversation, [...conversations.get(conversation) ?? [], id]);
+    }
+    for (const [conversation, ids] of conversations) {
+      const batch = Number(db.prepare('INSERT INTO batch(conversation,ticket,state,outcome,created_at,done_at) VALUES (?,?,?,?,?,?)')
+        .run(conversation, to.ticket, to.state, to.outcome, now, to.state === 'done' ? now : null).lastInsertRowid);
+      for (const id of ids) db.prepare('INSERT INTO lead_share(batch,message) VALUES (?,?)').run(batch, id);
+      attachBatch(db, batch, to.ticket, now);
+    }
+  });
+}
+
+function settle(db: DatabaseSync, messages: readonly number[], action: LeadAction, ticket: number | null, now: string, fields: { reason?: string; note?: string } = {}): void {
+  for (const id of messages) db.prepare('UPDATE lead_message SET settled_at=?,action=?,ticket=?,reason=?,note=? WHERE message=?')
+    .run(now, action, ticket, fields.reason ?? null, fields.note?.trim() || null, id);
+}
+
+// Input for a job goes to its chat; for a ticket not started yet it waits on the card
+const jobPlacement = (ticket: Ticket): Placement & { ticket: number } => ticket.lifecycle === 'active'
+  ? { ticket: ticket.id, state: 'pending', outcome: 'routed' } : { ticket: ticket.id, state: 'done', outcome: 'proposed' };
+
+function daysBefore(at: string, days: number): string { return utc(new Date(Date.parse(at) - days * 86_400_000).toISOString()); }
+
+// The ticket ready to take input, reopened when it was closed within reopen_days
+function receiving(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, id: number, now: string): Ticket {
+  const row = clientTicket(db, client, id);
+  if (row.lead === 'you') throw invalid(`Ticket ${id} is a personal ticket with no chat; use lead you --ticket ${id}`);
+  if (row.lifecycle === 'proposed' || row.lifecycle === 'active') return row;
+  if (!row.closed_at || utc(row.closed_at) < daysBefore(now, cfg.jobs.reopen_days)) {
+    throw conflict(`Ticket ${id} was closed more than ${cfg.jobs.reopen_days} days ago; open a new job and name it as related`);
+  }
+  db.prepare('UPDATE ticket SET lifecycle=?,report=NULL,cleared_at=NULL,last_activity_at=? WHERE id=?').run(row.approved_at ? 'active' : 'proposed', now, id);
+  event(db, id, now, 'status', 'Reopened by the lead');
+  return ticketRow(db, id);
+}
+
+function give(db: DatabaseSync, rows: readonly QueuedMessage[], ticket: Ticket, action: 'assign' | 'open', now: string, note?: string): void {
+  const open = rows.filter(openRow).map((row) => row.message);
+  const shared = rows.filter((row) => !openRow(row) && row.ticket !== ticket.id).map((row) => row.message);
+  if (open.length) {
+    place(db, open, jobPlacement(ticket), now);
+    settle(db, open, action, ticket.id, now, note === undefined ? {} : { note });
+  }
+  if (shared.length) {
+    shareMessages(db, shared, jobPlacement(ticket), now);
+    if (note?.trim()) noteForJob(db, ticket.id, note, now);
+  }
+}
+
+export function assignMessages(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, messages: readonly number[], ticket: number,
+  options: { note?: string; urgent?: boolean } = {}, at?: string): number {
+  return transaction(db, () => {
+    const now = utc(at);
+    const rows = queued(db, client, messages);
+    refuseUnrouted(rows);
+    if (rows.every((row) => !openRow(row) && row.ticket === ticket)) return ticket;
+    const target = receiving(db, cfg, client, ticket, now);
+    give(db, rows, target, 'assign', now, options.note);
+    if (options.urgent && target.later_at) {
+      db.prepare('UPDATE ticket SET later_at=NULL WHERE id=?').run(ticket);
+      event(db, ticket, now, 'status', 'Resumed: urgent input');
+    }
+    return ticket;
+  });
+}
+
+export interface JobFields { title: string; summary: string; ask: string; note?: string; related?: number; move?: boolean }
+
+export function openJob(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, messages: readonly number[], fields: JobFields, at?: string): number {
+  const title = fields.title.trim().slice(0, 200);
+  if (!title) throw invalid('A job needs a title');
+  return transaction(db, () => {
+    const now = utc(at);
+    const rows = queued(db, client, messages);
+    // The same command again: the job it opened the first time
+    const made = rows[0]!.action === 'open' ? rows[0]!.ticket : null;
+    if (made !== null && rows.every((row) => row.ticket === made) && ticketRow(db, made).title === title) return made;
+    if (!fields.move) refuseUnrouted(rows);
+    if (fields.related !== undefined) clientTicket(db, client, fields.related);
+    const id = Number(db.prepare(`INSERT INTO ticket(title,client,summary,ask,lifecycle,lead,lead_related,created_at,approved_at,approval_note,last_activity_at)
+      VALUES (?,?,?,?,'active','job',?,?,?,'',?)`).run(title, client, fields.summary.trim(), fields.ask.trim(), fields.related ?? null, now, now, now).lastInsertRowid);
+    event(db, id, now, 'triage', `Opened by the lead${fields.related === undefined ? '' : `, related to #${fields.related}`}`);
+    if (fields.move) {
+      take(db, rows, ticketRow(db, id), now);
+      settle(db, rows.map((row) => row.message), 'open', id, now, fields.note === undefined ? {} : { note: fields.note });
+    } else give(db, rows, ticketRow(db, id), 'open', now, fields.note);
+    enqueue(db, 'start_chat', `start:ticket:${id}`, {}, id);
+    return id;
+  });
+}
+
+// A request only Antonio can carry out: a card in Needs you, with no chat. ticket: the open one it repeats
+export function makePersonal(db: DatabaseSync, client: string, fields: { title: string; summary: string; ticket?: number | null }, at?: string): number {
+  const title = fields.title.trim().slice(0, 200);
+  if (!title) throw invalid('A personal ticket needs a title');
+  return transaction(db, () => {
+    const now = utc(at);
+    if (fields.ticket) {
+      const row = clientTicket(db, client, fields.ticket);
+      if (row.lead !== 'you' || row.lifecycle !== 'proposed') throw invalid(`Ticket ${row.id} is not an open personal ticket`);
+      db.prepare('UPDATE ticket SET title=?,summary=?,last_activity_at=? WHERE id=?').run(title, fields.summary.trim(), now, row.id);
+      return row.id;
+    }
+    return Number(db.prepare("INSERT INTO ticket(title,client,summary,lifecycle,lead,created_at,last_activity_at) VALUES (?,?,?,'proposed','you',?,?)")
+      .run(title, client, fields.summary.trim(), now, now).lastInsertRowid);
+  });
+}
+
+export function personalTicket(db: DatabaseSync, client: string, messages: readonly number[], fields: { title: string; summary: string; ticket?: number | null }, at?: string): number {
+  return transaction(db, () => {
+    const now = utc(at);
+    const rows = queued(db, client, messages);
+    refuseUnrouted(rows);
+    const made = rows[0]!.action === 'you' ? rows[0]!.ticket : null;
+    if (made !== null && rows.every((row) => row.ticket === made) && (fields.ticket ?? made) === made) return made;
+    const id = makePersonal(db, client, fields, now);
+    const to = { ticket: id, state: 'done' as const, outcome: 'proposed' };
+    const open = rows.filter(openRow).map((row) => row.message);
+    if (open.length) { place(db, open, to, now); settle(db, open, 'you', id, now); }
+    const shared = rows.filter((row) => !openRow(row) && row.ticket !== id).map((row) => row.message);
+    if (shared.length) shareMessages(db, shared, to, now);
+    return id;
+  });
+}
+
+export function skipMessages(db: DatabaseSync, client: string, messages: readonly number[], reason: string, at?: string): void {
+  if (!reason.trim()) throw invalid('A reason is required');
+  transaction(db, () => {
+    const now = utc(at);
+    const rows = queued(db, client, messages);
+    refuseUnrouted(rows);
+    const given = rows.find((row) => !openRow(row));
+    if (given) throw conflict(`Message ${given.message} is already on #${given.ticket}`);
+    const open = rows.filter((row) => row.action !== 'skip').map((row) => row.message);
+    if (!open.length) return;
+    place(db, open, { ticket: null, state: 'done', outcome: 'not_on_us' }, now);
+    settle(db, open, 'skip', null, now, { reason: reason.trim() });
+    for (const batch of new Set(open.map((id) => Number(db.prepare('SELECT batch FROM message WHERE id=?').get(id)!.batch)))) {
+      db.prepare(`INSERT INTO triage_log(batch,conversation,at,relevant,assigned_to_me,action,reason,raw) SELECT id,conversation,?,0,0,'skip',?,'{"by":"lead"}' FROM batch WHERE id=?`)
+        .run(now, reason.trim(), batch);
+    }
+  });
+}
+
+// Text Everflow or the lead leaves for a job, sent with its next input or on its own
+export function noteForJob(db: DatabaseSync, ticket: number, text: string, at?: string): void {
+  db.prepare('INSERT INTO lead_note(ticket,text,at) VALUES (?,?,?)').run(ticket, text.trim(), utc(at));
+}
+
+const inputLeft = (db: DatabaseSync, ticket: number) => db.prepare('SELECT id FROM batch WHERE ticket=?').all(ticket)
+  .some((batch) => batchMessages(db, Number(batch.id)).some((message) => !message.sender_is_me));
+
+// Moves messages off the tickets that hold them. A job left with no input of its own stops; one with other work is told to drop these.
+function take(db: DatabaseSync, rows: readonly QueuedMessage[], target: Ticket, now: string): void {
+  const moving = rows.filter((row) => row.ticket !== target.id || openRow(row));
+  const texts = new Map(moving.map((row) => [row.message, db.prepare('SELECT * FROM message WHERE id=?').get(row.message) as unknown as Message]));
+  place(db, moving.map((row) => row.message), jobPlacement(target), now, true);
+  for (const source of new Set(moving.flatMap((row) => row.ticket !== null && !openRow(row) ? [row.ticket] : []))) {
+    const owner = ticketRow(db, source);
+    if (owner.lifecycle === 'done' || owner.lifecycle === 'dismissed') continue;
+    if (!inputLeft(db, source) && !owner.owner_wrote_at) dismiss(db, source, `Its messages were for #${target.id}`, now, 'agent');
+    else if (owner.lead !== 'you') {
+      noteForJob(db, source, `These messages were not for this job and now belong to #${target.id}. Drop what you did with them:\n${moving.filter((row) => row.ticket === source)
+        .map((row) => { const message = texts.get(row.message)!; return `- ${utc(message.sent_at).slice(0, 16)}Z ${message.sender_name || message.sender || message.source}: ${(message.text ?? '').replace(/\s+/g, ' ').slice(0, 200)}`; }).join('\n')}`, now);
+    }
+    if (owner.lead !== 'you') db.prepare('UPDATE ticket SET halt=? WHERE id=?').run('move', source);
+  }
+}
+
+export function moveMessages(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, messages: readonly number[], target: number, at?: string): number {
+  return transaction(db, () => {
+    const now = utc(at);
+    const rows = queued(db, client, messages).filter((row) => openRow(row) || row.ticket !== target);
+    if (!rows.length) return target;
+    take(db, rows, receiving(db, cfg, client, target, now), now);
+    settle(db, rows.map((row) => row.message), 'assign', target, now);
+    return target;
+  });
+}
+
+// Two jobs that are the same work: the source closes into the target, which gets its messages and its last report
+export function joinJobs(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, source: number, target: number, at?: string): number {
+  return transaction(db, () => {
+    const now = utc(at);
+    if (source === target) throw invalid('Cannot join a job into itself');
+    const from = ticketRow(db, source);
+    if (from.merged_into === target) return target;
+    clientTicket(db, client, source);
+    if (from.lead === 'you') throw invalid(`Ticket ${source} is a personal ticket`);
+    if (from.owner_wrote_at) throw conflict(`Antonio has written in the chat of #${source}; tell both jobs that they overlap instead`);
+    const to = receiving(db, cfg, client, target, now);
+    const inputs = db.prepare('SELECT id FROM batch WHERE ticket=? ORDER BY id').all(source).flatMap((batch) => batchMessages(db, Number(batch.id)))
+      .filter((message) => !message.sender_is_me && message.batch !== null).map((message) => message.id);
+    const own = inputs.filter((id) => ticketRow(db, Number(db.prepare('SELECT b.ticket FROM message m JOIN batch b ON b.id=m.batch WHERE m.id=?').get(id)?.ticket ?? source)).id === source);
+    if (own.length) {
+      place(db, own, jobPlacement(to), now, true);
+      for (const id of own) db.prepare("UPDATE lead_message SET ticket=?,action='assign' WHERE message=?").run(target, id);
+    }
+    if (from.lifecycle === 'proposed' || from.lifecycle === 'active') dismiss(db, source, `Same work as #${target}`, now, 'agent');
+    db.prepare("UPDATE ticket SET lifecycle='done',merged_into=?,halt='move' WHERE id=?").run(target, source);
+    event(db, source, now, 'merge', `Joined into #${target}`);
+    event(db, target, now, 'merge', `Joined #${source} into this job`);
+    noteForJob(db, target, `Job #${source} "${from.title}" was the same work and is now part of this one.${from.report_line ? ` Its last report: ${from.report_line}` : ''}`, now);
+    return target;
+  });
+}
+
+export type UpdateKind = 'scope' | 'overlap' | 'done';
+
+export function tellLead(db: DatabaseSync, cfg: Pick<Config, 'clients'>, ticket: number, kind: UpdateKind, text: string, at?: string): number {
+  if (!text.trim()) throw invalid('The update needs a text');
+  const row = ticketRow(db, ticket);
+  if (!row.client || !cfg.clients[row.client]?.lead) throw invalid(`Ticket ${ticket} has no lead`);
+  return Number(db.prepare('INSERT INTO lead_update(client,ticket,kind,text,at) VALUES (?,?,?,?,?)').run(row.client, ticket, kind, text.trim().slice(0, 1_000), utc(at)).lastInsertRowid);
+}
+
+export interface LeadJob {
+  id: number; kind: 'job' | 'personal' | 'not routed'; column: string; title: string; ask: string; report: string | null; closed: string | null;
+  conversations: { id: number; title: string | null }[]; last_activity_at: string | null;
+}
+
+// What the lead chooses from: everything open and what closed within reopen_days, built from the database every time
+export function leadJobs(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: string, at?: string): LeadJob[] {
+  const rows = db.prepare(`SELECT * FROM ticket WHERE client=? AND merged_into IS NULL AND (lifecycle IN ('proposed','active') OR closed_at>=?) ORDER BY id`)
+    .all(client, daysBefore(utc(at), cfg.jobs.reopen_days)) as unknown as Ticket[];
+  return rows.map((row) => {
+    const finished = row.lifecycle === 'done' || row.lifecycle === 'dismissed';
+    return { id: row.id, kind: row.lead === 'you' ? 'personal' : row.lead === 'unrouted' && row.lifecycle === 'proposed' ? 'not routed' : 'job',
+      column: finished ? row.lifecycle === 'done' ? 'Done' : 'Dismissed' : row.later_at ? 'Later' : boardColumn(stage(db, row.id), row.lifecycle),
+      title: row.title, ask: (row.ask || row.summary).slice(0, 400), report: finished ? null : row.report_line,
+      closed: finished ? `${String(row.closed_at).slice(0, 16)}Z${row.report_line ? `: ${row.report_line}` : ''}` : null,
+      conversations: db.prepare(`SELECT c.id,c.title FROM conversation c WHERE c.id IN (SELECT conversation FROM batch WHERE ticket=?1
+        UNION SELECT conversation FROM ticket_conversation WHERE ticket=?1 AND kind IN ('primary','linked')) ORDER BY c.id`).all(row.id)
+        .map((conversation) => ({ id: Number(conversation.id), title: conversation.title as string | null })),
+      last_activity_at: row.last_activity_at };
+  });
+}
+
+export function waitingMessages(db: DatabaseSync, client: string): QueuedMessage[] {
+  return db.prepare('SELECT * FROM lead_message WHERE client=? AND settled_at IS NULL ORDER BY queued_at,message').all(client) as unknown as QueuedMessage[];
+}
+
+// Messages the lead did not settle in time become one proposed ticket per conversation, joined by later ones of that conversation
+export function expireUnrouted(db: DatabaseSync, client: string, at?: string): number[] {
+  return transaction(db, () => {
+    const now = utc(at);
+    const late = waitingMessages(db, client).filter((row) => Date.parse(row.queued_at) + (row.held_seconds + ROUTE_MINUTES * 60) * 1_000 <= Date.parse(now)
+      && db.prepare('SELECT batch FROM message WHERE id=?').get(row.message)?.batch === row.batch);
+    const groups = new Map<number, number[]>();
+    for (const row of late) {
+      const conversation = Number(db.prepare('SELECT conversation FROM message WHERE id=?').get(row.message)!.conversation);
+      groups.set(conversation, [...groups.get(conversation) ?? [], row.message]);
+    }
+    return [...groups].map(([conversation, messages]) => {
+      const open = db.prepare(`SELECT t.id FROM ticket t JOIN batch b ON b.ticket=t.id WHERE b.conversation=? AND t.client=? AND t.lead='unrouted'
+        AND t.lifecycle='proposed' ORDER BY t.id DESC LIMIT 1`).get(conversation, client);
+      const rows = messages.map((id) => db.prepare('SELECT * FROM message WHERE id=?').get(id) as unknown as Message);
+      const id = open ? Number(open.id) : Number(db.prepare("INSERT INTO ticket(title,client,summary,lifecycle,lead,created_at,last_activity_at) VALUES (?,?,?,'proposed','unrouted',?,?)")
+        .run(String(db.prepare('SELECT title FROM conversation WHERE id=?').get(conversation)!.title || `Messages from ${rows[0]!.sender_name || rows[0]!.sender || rows[0]!.source}`).slice(0, 200),
+          client, rows.map((row) => row.text ?? '').join('\n').slice(0, 1_000), now, now).lastInsertRowid);
+      place(db, messages, { ticket: id, state: 'done', outcome: 'proposed' }, now);
+      settle(db, messages, 'unrouted', id, now, { reason: `Not routed within ${ROUTE_MINUTES} minutes` });
+      event(db, id, now, 'triage', `${messages.length} message${messages.length === 1 ? '' : 's'} not routed by the lead within ${ROUTE_MINUTES} minutes`);
+      return id;
+    });
+  });
+}

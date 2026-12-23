@@ -17,6 +17,8 @@ import { ingest, IngestError, retireAccounts, schedule, sourceStart } from './in
 import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, owns, reclaimExpired, startRenewal } from './jobs.ts';
 import type { Job } from './jobs.ts';
 import { handleTriage } from './kb-agent.ts';
+import { leadClient } from './lead.ts';
+import { handleLeadTriage } from './lead-triage.ts';
 import { pickProposal } from './related.ts';
 import { explainerDue, refreshExplainer } from './explainer.ts';
 import { refreshDue, refreshInitiatives } from './initiatives.ts';
@@ -379,7 +381,10 @@ export async function runJob(cfg: Config, db: DatabaseSync, job: Job, options: C
     return;
   }
   if (job.kind === 'triage') {
-    await handleTriage(cfg, db, job, { ...options, ...(cfg.triage.provider_config_path ? { providerConfigPath: cfg.triage.provider_config_path } : {}),
+    const route = cfg.triage.provider_config_path ? { providerConfigPath: cfg.triage.provider_config_path } : {};
+    const lead = leadClient(db, cfg, Number(job.payload.batch));
+    if (lead) { await handleLeadTriage(cfg, db, job, lead, { ...route, ...(options.signal ? { signal: options.signal } : {}) }); return; }
+    await handleTriage(cfg, db, job, { ...options, ...route,
       onProposal: (ticket, batch) => pickProposal(cfg, db, ticket, batch, options.signal ? { signal: options.signal } : {}) });
     return;
   }
