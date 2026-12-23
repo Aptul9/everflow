@@ -6,6 +6,7 @@ import { prepareStart } from '../src/core/db.ts';
 import { schedule } from '../src/core/ingest.ts';
 import { claim, enqueue } from '../src/core/jobs.ts';
 import * as lead from '../src/core/lead.ts';
+import { connect } from '../src/core/opencode.ts';
 import { approve } from '../src/core/approval.ts';
 import { arrive, leadFixture, NOW, queue } from './lead-support.ts';
 import { scriptedPeer } from './opencode-support.ts';
@@ -106,5 +107,70 @@ describe('a job the lead opened', () => {
     expect(f.turn().text).toContain('Drop the sizing');
     schedule(f.db, f.cfg);
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='forward' AND state='queued'").get()!.n).toBe(0);
+  });
+});
+
+describe('stop, later and give to lead', () => {
+  const interrupts = (f: Awaited<ReturnType<typeof fixture>>) => {
+    const seen: string[] = [];
+    f.peer.state.hook = (call, response) => {
+      if (!call.url.pathname.endsWith('/interrupt')) return false;
+      seen.push(call.url.pathname);
+      f.peer.finish(f.turn().session_id, f.turn().prompt_id, '', 'interrupted');
+      f.peer.json(response, { data: { interrupted: true } });
+      return true;
+    };
+    return seen;
+  };
+  const due = (f: Awaited<ReturnType<typeof fixture>>) => f.db.prepare("UPDATE job SET next_at='2000-01-01T00:00:00.000000Z' WHERE state='queued'").run();
+
+  it.each(['later', 'stop'] as const)('%s interrupts the turn under way and queues no recovery', async (action) => {
+    await using f = await fixture();
+    const seen = interrupts(f);
+    const job = lead.openJob(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['Review']).messages, fields, NOW);
+    await f.run('start_chat');
+    f.peer.deliver(f.turn().session_id, f.turn().prompt_id);
+    if (action === 'later') lead.putLater(f.db, job); else lead.stopJob(f.db, job, 'Not for me');
+    await chat.haltTurns(f.db, () => connect(f.cfg));
+    expect(seen).toHaveLength(1);
+    due(f);
+    await f.run('collect');
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM turn WHERE kind='recovery'").get()!.n).toBe(0);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM job WHERE state IN ('queued','running','parked')").get()!.n).toBe(0);
+    expect(f.ticket(job)).toMatchObject({ halt: null, lifecycle: action === 'later' ? 'active' : 'dismissed' });
+  });
+
+  it('holds input while put aside, then delivers it with a warning on resume or at once when urgent', async () => {
+    await using f = await fixture();
+    const job = lead.openJob(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['Review']).messages, fields, NOW);
+    await f.run('start_chat');
+    f.finish('STATUS: needs_you | Approve');
+    await f.run('collect');
+    lead.putLater(f.db, job);
+    lead.assignMessages(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['More']).messages, job, {}, NOW);
+    schedule(f.db, f.cfg);
+    expect(claim(f.db, f.cfg, 'run')).toBeNull();
+    lead.resumeTicket(f.db, job);
+    await f.run('forward');
+    expect(f.turn().text).toContain('More');
+    expect(f.turn().text).toContain('check your earlier findings');
+    f.finish('STATUS: needs_you | Approve');
+    await f.run('collect');
+    lead.putLater(f.db, job);
+    lead.assignMessages(f.db, f.cfg, 'acme', queue(f.db, 'davide', ['Prod is down']).messages, job, { urgent: true }, NOW);
+    expect(f.ticket(job).later_at).toBeNull();
+  });
+
+  it('gives a personal card and a skipped batch to the lead with a note', async () => {
+    await using f = await fixture();
+    const call = queue(f.db, 'elena', ['Can you look at the quota?']);
+    const card = lead.personalTicket(f.db, 'acme', call.messages, { title: 'Elena', summary: '' }, NOW);
+    lead.giveTicket(f.db, f.cfg, card, 'This is work', NOW);
+    expect(f.ticket(card).lifecycle).toBe('dismissed');
+    const noise = queue(f.db, 'davide', ['Thanks']);
+    lead.skipMessages(f.db, 'acme', noise.messages, 'Thanks', NOW);
+    lead.giveBatch(f.db, f.cfg, noise.batch, undefined, NOW);
+    expect(lead.waitingMessages(f.db, 'acme')).toMatchObject([{ message: call.messages[0], note: 'This is work' }, { message: noise.messages[0], note: null }]);
+    expect(() => lead.giveTicket(f.db, f.cfg, card, '', NOW)).toThrow();
   });
 });

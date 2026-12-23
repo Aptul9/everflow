@@ -55,6 +55,30 @@ export interface Turn {
 }
 
 const lost = Symbol('lease lost');
+// Marks a turn Everflow interrupted itself (haltTurns)
+export const HALTED = 'everflow.halted';
+
+// The turns of tickets stopped, put aside or left by a message: one still queued in the chat is withdrawn, one under way interrupted
+export async function haltTurns(db: DatabaseSync, peer: () => Peer, signal?: AbortSignal): Promise<void> {
+  for (const row of db.prepare('SELECT id,session_id FROM ticket WHERE halt IS NOT NULL').all()) {
+    const ticket = Number(row.id);
+    const turns = row.session_id ? db.prepare("SELECT id,prompt_id,session_id FROM turn WHERE ticket=? AND state IN ('admitted','running')").all(ticket) : [];
+    try {
+      for (const turn of turns) {
+        const session = String(turn.session_id), prompt = String(turn.prompt_id);
+        const detail = await peer().turnDetail(session, prompt, signal);
+        if (detail.state !== 'waiting' && detail.state !== 'running') continue;
+        db.prepare('UPDATE turn SET last_error=? WHERE id=?').run(HALTED, turn.id!);
+        if (detail.state === 'waiting') await peer().cancelInput(session, prompt, signal);
+        else await peer().interrupt(session, signal);
+      }
+    } catch (error) {
+      if (!sessionGone(error)) throw error;
+    }
+    db.prepare('UPDATE ticket SET halt=NULL WHERE id=?').run(ticket);
+  }
+}
+
 const statusRule = `End every turn with STATUS: <working|needs_you|waiting_them|done> | <one line>, where
 - working: more of your own work follows without any input.
 - needs_you: nothing moves until Antonio acts or decides (approve text, grant access, pick an option).
@@ -795,6 +819,15 @@ export async function collect(cfg: Config, db: DatabaseSync, job: Job, options: 
         finishBatches(db, turn, result, 'forwarded');
         tailJob(cfg, db, job, owner.id, now);
         timeline(db, turn.ticket, now(), 'chat', `Input ${turn.prompt_id} superseded by a later input`, `superseded:turn:${turn.id}`);
+      }, now);
+      return;
+    }
+    // Interrupted on purpose (Stop, Later, a message moved away): the chat goes on from its next input, not from a recovery
+    if (result.outcome !== 'succeeded' && turn.last_error === HALTED) {
+      complete(db, job, () => {
+        finishBatches(db, turn, result, 'forwarded');
+        tailJob(cfg, db, job, owner.id, now);
+        timeline(db, turn.ticket, now(), 'chat', `Input ${turn.prompt_id} interrupted`, `halted:turn:${turn.id}`);
       }, now);
       return;
     }

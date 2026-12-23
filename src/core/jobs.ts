@@ -167,6 +167,7 @@ export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string,
         AND NOT (j.kind='sync' AND ${parkedCollector('earlier')})
         ${options.runtime ? "AND (earlier.kind NOT IN ('sync','archive','purge') OR earlier.state='running')" : ''})
       AND (j.kind<>'triage' OR ?<?)
+      AND (j.kind NOT IN ('start_chat','forward') OR j.turn_id IS NOT NULL AND j.reserved_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ticket aside WHERE aside.id=j.ticket AND aside.later_at IS NOT NULL))
       AND (j.kind NOT IN ('start_chat','forward') OR j.reserved_at IS NOT NULL OR j.turn_id IS NOT NULL OR ?<? OR json_extract(j.payload,'$.force')=1)
       AND (j.kind NOT IN ('sync','archive','purge') OR ?<?)
       ${options.runtime ? `AND (j.kind<>'triage' OR ?=1)

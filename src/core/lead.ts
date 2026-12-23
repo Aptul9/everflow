@@ -182,10 +182,7 @@ export function assignMessages(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, clie
     if (rows.every((row) => !openRow(row) && row.ticket === ticket)) return ticket;
     const target = receiving(db, cfg, client, ticket, now);
     give(db, rows, target, 'assign', now, options.note);
-    if (options.urgent && target.later_at) {
-      db.prepare('UPDATE ticket SET later_at=NULL WHERE id=?').run(ticket);
-      event(db, ticket, now, 'status', 'Resumed: urgent input');
-    }
+    if (options.urgent) resumeTicket(db, ticket, now, 'Resumed: urgent input');
     return ticket;
   });
 }
@@ -349,6 +346,76 @@ export const batchNotes = (db: DatabaseSync, batches: readonly number[]) => db.p
 export function ownReplies(db: DatabaseSync, ticket: number, since: string): Message[] {
   return (db.prepare(`SELECT * FROM message WHERE sender_is_me=1 AND sent_at>? AND conversation IN (SELECT conversation FROM batch WHERE ticket=?)
     ORDER BY sent_at DESC,id DESC LIMIT 20`).all(utc(since), ticket) as unknown as Message[]).reverse();
+}
+
+// Antonio puts a card aside: its turn stops, new input attaches without one, until he resumes it or urgent input does
+export function putLater(db: DatabaseSync, ticket: number, at?: string): number {
+  return transaction(db, () => {
+    const now = utc(at), row = ticketRow(db, ticket);
+    if (!row.lead || row.lifecycle !== 'active' && row.lead !== 'you' || row.lifecycle !== 'active' && row.lifecycle !== 'proposed') throw conflict(`Ticket ${ticket} is not an open job or personal ticket of a lead`);
+    if (row.later_at) return ticket;
+    db.prepare('UPDATE ticket SET later_at=?,halt=? WHERE id=?').run(now, row.session_id ? 'later' : row.halt ?? null, ticket);
+    event(db, ticket, now, 'status', 'Put aside for later');
+    return ticket;
+  });
+}
+
+// Stop on a job: its turn is interrupted and it closes with Antonio's reason, which the lead reads in its job list
+export function stopJob(db: DatabaseSync, ticket: number, reason = '', at?: string): number {
+  return transaction(db, () => {
+    dismiss(db, ticket, reason, at);
+    db.prepare("UPDATE ticket SET halt='stop',later_at=NULL WHERE id=? AND session_id IS NOT NULL").run(ticket);
+    return ticket;
+  });
+}
+
+const RECHECK = 'This job was put aside and now goes on. Time has passed: check your earlier findings and drafts again before you show or use them.';
+
+export function resumeTicket(db: DatabaseSync, ticket: number, at?: string, reason = 'Resumed'): number {
+  return transaction(db, () => {
+    const now = utc(at), row = ticketRow(db, ticket);
+    if (!row.later_at) return ticket;
+    db.prepare('UPDATE ticket SET later_at=NULL,last_activity_at=? WHERE id=?').run(now, ticket);
+    event(db, ticket, now, 'status', reason);
+    if (row.lifecycle === 'active' && row.session_id) noteForJob(db, ticket, RECHECK, now);
+    return ticket;
+  });
+}
+
+function requeue(db: DatabaseSync, client: string, batch: number, now: string, note?: string): number {
+  const messages = db.prepare('SELECT id,conversation,sender_is_me FROM message WHERE batch=? ORDER BY id').all(batch);
+  if (!messages.some((message) => !message.sender_is_me)) return 0;
+  const fresh = Number(db.prepare("INSERT INTO batch(conversation,state,created_at,outcome) VALUES (?,'pending',?,'lead')").run(messages[0]!.conversation!, now).lastInsertRowid);
+  for (const message of messages) db.prepare('UPDATE message SET batch=? WHERE id=?').run(fresh, message.id!);
+  queueForLead(db, client, fresh, now);
+  if (note?.trim()) db.prepare('UPDATE lead_message SET note=? WHERE batch=?').run(note.trim(), fresh);
+  return messages.length;
+}
+
+// A personal or Not routed card, or a skipped batch, goes to the lead after all
+export function giveTicket(db: DatabaseSync, cfg: Pick<Config, 'clients'>, ticket: number, note?: string, at?: string): number {
+  return transaction(db, () => {
+    const now = utc(at), row = ticketRow(db, ticket);
+    if (!row.client || !cfg.clients[row.client]?.lead || row.lifecycle !== 'proposed') throw conflict(`Only an open ticket not started yet, of a client with a lead, can go to the lead`);
+    const batches = db.prepare('SELECT id FROM batch WHERE ticket=? ORDER BY id').all(ticket);
+    const given = batches.reduce((sum, batch) => sum + requeue(db, row.client!, Number(batch.id), now, note), 0);
+    if (!given) throw conflict('The lead already has these messages on a job');
+    dismiss(db, ticket, 'Given to the lead', now);
+    db.prepare('UPDATE ticket SET cleared_at=? WHERE id=?').run(now, ticket);
+    return ticket;
+  });
+}
+
+export function giveBatch(db: DatabaseSync, cfg: Pick<Config, 'clients'>, batch: number, note?: string, at?: string): number {
+  return transaction(db, () => {
+    const row = db.prepare('SELECT outcome FROM batch WHERE id=?').get(batch);
+    if (!row) throw new TicketError('ticket.not-found', `Batch ${batch} not found`);
+    const client = leadClient(db, cfg, batch);
+    if (!client || !['not_on_us', 'answered', 'muted', 'backlog'].includes(String(row.outcome))) throw conflict('Only skipped messages of a client with a lead can go to it');
+    if (!requeue(db, client, batch, utc(at), note)) throw conflict('Nothing in it but your own messages');
+    db.prepare("UPDATE batch SET outcome='corrected',cleared_at=? WHERE id=?").run(utc(at), batch);
+    return batch;
+  });
 }
 
 export type UpdateKind = 'scope' | 'overlap' | 'done';

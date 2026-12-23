@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { cliCommand } from './chat.ts';
+import { cliCommand, haltTurns } from './chat.ts';
 import { clientDirectory } from './client-chat.ts';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
@@ -86,7 +86,7 @@ export function leadDelivery(db: DatabaseSync, cfg: Config, client: string, rows
     const shown = all.slice(Math.max(0, first - EARLIER));
     return [`Conversation ${id} | ${conversation.source} | ${line(String(conversation.title ?? '(untitled)'))}`, ...shown.map((message) => {
       const row = fresh.get(message.id);
-      return row ? quote(message, `  MESSAGE ${message.id}${row.ticket ? ` (edited since it went to #${row.ticket})` : ''} `, 4_000) : quote(message, '  earlier ', 600);
+      return row ? quote(message, `  MESSAGE ${message.id}${row.ticket ? ` (it was on #${row.ticket} before: edited, or given back)` : ''}${row.note ? ` (note from Antonio: ${line(row.note)})` : ''} `, 4_000) : quote(message, '  earlier ', 600);
     })].join('\n');
   });
   const jobs = leadJobs(db, cfg, client, at);
@@ -231,6 +231,8 @@ async function clientPass(cfg: Config, db: DatabaseSync, client: string, options
 // One pass of the daemon over every client with a lead; one client's failure does not hold the others
 export async function leadPass(cfg: Config, db: DatabaseSync, options: LeadPassOptions): Promise<void> {
   if (!cfg.tickets.enabled || !cfg.chats.enabled) return;
+  // An unreachable chat keeps its mark for the next pass and does not hold the routing
+  await haltTurns(db, options.peer, options.signal).catch(() => {});
   for (const [client, value] of Object.entries(cfg.clients)) {
     if (value.lead && !options.signal?.aborted) await clientPass(cfg, db, client, options);
   }
