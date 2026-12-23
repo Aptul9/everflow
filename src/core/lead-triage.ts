@@ -65,6 +65,8 @@ export function applyLeadDecision(db: DatabaseSync, cfg: Pick<Config, 'triage'>,
     const personal = decision.personal ? makePersonal(db, client, decision.personal, now) : null;
     log(db, batch, now, { relevant: work || personal !== null, action: work || personal !== null ? decision.personal?.ticket ? 'update' : 'new' : 'skip', ticket: personal,
       reason: decision.reason, confidence: decision.confidence, raw: decision.raw ?? JSON.stringify(decision) });
+    // Edited while it waited for the lead, and now nothing for it
+    if (!work) db.prepare('DELETE FROM lead_message WHERE settled_at IS NULL AND message IN (SELECT id FROM message WHERE batch=?)').run(batch);
     if (work) {
       queueForLead(db, client, batch, now);
       if (personal !== null) shareMessages(db, batchMessages(db, batch).map((message) => message.id), { ticket: personal, state: 'done', outcome: 'proposed' }, now);

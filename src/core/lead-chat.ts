@@ -33,6 +33,7 @@ ${cliCommand(cfg, '', buildReceipt).trim()}
 - E lead skip --client ${quoted} --messages 1,2 --reason 'TEXT'   nothing to do and nothing a job needs to know
 - E lead move JOB --client ${quoted} --messages 1,2   take messages from a wrong job to the right one (to a new one: lead open with --move)
 - E lead join SOURCE TARGET --client ${quoted}   two jobs are the same work: SOURCE closes into TARGET
+- E lead note JOB --client ${quoted} --text 'TEXT'   tell a running job something, such as that another one overlaps
 - E lead jobs --client ${quoted}   the current job list
 - E ticket show ID   one job in full, with its messages and reports
 - E messages search --client ${quoted} --query 'WORDS' [--person NAME] [--days N]   earlier messages of the client
@@ -57,7 +58,7 @@ How to route:
 - What only Antonio can do (call someone, join a meeting, say whether he is there) is lead you, not a job.
 - --urgent wakes a job Antonio put aside on purpose, so it is rare: production down, or a deadline within hours that the message states. Someone waiting for an answer, a reminder or "asap" is not urgent.
 - Skip what asks nothing of him and changes nothing for a job. When a message is only context for a job, assign it.
-- Two jobs turn out to be the same work: join them.
+- Two jobs turn out to be the same work: join them. When Antonio started one or wrote in it, join is refused: tell both with lead note.
 
 Titles say what the job is in a few words, client system first, readable at a glance. The summary is at most two short sentences: who wants what, by when. The ask is the request in one sentence. --note is optional, at most two short sentences: only what the job's agent cannot see in its messages, such as a link to another job. No analysis, no plan, no proposed answer, no repeat of the messages: that is the job's work.
 
@@ -133,7 +134,10 @@ async function clientPass(cfg: Config, db: DatabaseSync, client: string, options
   const saved = () => db.prepare('SELECT * FROM lead_session WHERE client=?').get(client)! as { session_id: string | null; failures: number; next_at: string | null; unreachable_at: string | null; generation: number };
   const active = () => db.prepare("SELECT * FROM lead_turn WHERE client=? AND state IN ('prepared','admitted') ORDER BY id LIMIT 1").get(client) as unknown as LeadTurn | undefined;
   const news = () => db.prepare('SELECT id,ticket,kind,text FROM lead_update WHERE client=? AND turn IS NULL ORDER BY id').all(client) as unknown as LeadUpdate[];
-  const release = (turn: number) => db.prepare('UPDATE lead_message SET turn=NULL WHERE turn=? AND settled_at IS NULL').run(turn);
+  const release = (turn: number) => {
+    db.prepare('UPDATE lead_message SET turn=NULL WHERE turn=? AND settled_at IS NULL').run(turn);
+    db.prepare('UPDATE lead_update SET turn=NULL WHERE turn=?').run(turn);
+  };
   const end = (turn: LeadTurn, state: 'done' | 'failed' | 'cancelled', error: string | null = null) =>
     db.prepare('UPDATE lead_turn SET state=?,completed_at=?,error=? WHERE id=?').run(state, now(), error, turn.id);
   const retry = (error: unknown) => {
@@ -205,6 +209,7 @@ async function clientPass(cfg: Config, db: DatabaseSync, client: string, options
           else await peer.interrupt(turn.session_id, options.signal);
           end(turn, 'cancelled', `Not finished within ${ROUTE_MINUTES} minutes`);
           expireUnrouted(db, client, now());
+          release(turn.id);
         } else if (detail.state === 'terminal' && detail.outcome === 'succeeded') {
           end(turn, 'done');
           db.prepare('UPDATE lead_session SET failures=0,next_at=NULL,error=NULL,updated_at=? WHERE client=?').run(now(), client);
@@ -225,7 +230,7 @@ async function clientPass(cfg: Config, db: DatabaseSync, client: string, options
       if (sessionGone(error)) {
         transaction(db, () => {
           const current = active();
-          if (current) { end(current, 'cancelled', 'The chat was deleted'); release(current.id); db.prepare('UPDATE lead_update SET turn=NULL WHERE turn=?').run(current.id); }
+          if (current) { end(current, 'cancelled', 'The chat was deleted'); release(current.id); }
           db.prepare('UPDATE lead_session SET session_id=NULL,updated_at=? WHERE client=?').run(now(), client);
         });
       } else {

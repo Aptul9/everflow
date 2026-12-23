@@ -17,7 +17,7 @@ import { ingest, IngestError, retireAccounts, schedule, sourceStart } from './in
 import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, owns, reclaimExpired, startRenewal } from './jobs.ts';
 import type { Job } from './jobs.ts';
 import { handleTriage } from './kb-agent.ts';
-import { leadClient } from './lead.ts';
+import { holdDowntime, leadClient } from './lead.ts';
 import { leadPass } from './lead-chat.ts';
 import { handleLeadTriage } from './lead-triage.ts';
 import { pickProposal } from './related.ts';
@@ -619,6 +619,8 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
       log({ source, code: 'source.started', pid: identity.pid });
     }
     // The first tick runs after the daemon reports ready: claiming a backlog of due jobs can outlast the launcher's readiness wait
+    const alive = db.prepare("SELECT last_ok FROM health WHERE dependency='daemon'").get()?.last_ok;
+    if (typeof alive === 'string') holdDowntime(db, alive);
     beat(); reclaimExpired(db); soon();
     return { close, children: () => [...registry.values()] };
   } catch (error) { await close(); throw error; }

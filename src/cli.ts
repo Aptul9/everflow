@@ -30,6 +30,7 @@ Commands:
   lead skip --client NAME --messages ID,ID --reason TEXT
   lead move ID --client NAME --messages ID,ID
   lead join SOURCE_ID TARGET_ID --client NAME
+  lead note ID --client NAME --text TEXT
   lead tell ID --kind scope|overlap|done --text TEXT
   job list
   job retry ID
@@ -84,6 +85,7 @@ const leadCommands: Record<string, { ids: number; needs: string[]; may?: string[
   'lead skip': { ids: 0, needs: ['client', 'messages', 'reason'] },
   'lead move': { ids: 1, needs: ['client', 'messages'] },
   'lead join': { ids: 2, needs: ['client'] },
+  'lead note': { ids: 1, needs: ['client', 'text'] },
   'lead tell': { ids: 1, needs: ['kind', 'text'] },
 };
 const leadOnly = ['messages', 'note', 'urgent', 'related', 'move', 'ticket', 'kind', 'text'];
@@ -226,6 +228,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         case 'lead you': return { ticket: leads.personalTicket(db, client, messages, { title, summary, ...(ticket === undefined ? {} : { ticket }) }), messages };
         case 'lead skip': leads.skipMessages(db, client, messages, reason); return { skipped: messages };
         case 'lead move': return { job: leads.moveMessages(db, cfg, client, messages, one!), messages };
+        case 'lead note': return { job: leads.noteJob(db, client, one!, text) };
         case 'lead join': return { job: leads.joinJobs(db, cfg, client, one!, two!) };
         default: return { update: leads.tellLead(db, cfg, one!, kind!, text) };
       }
@@ -243,6 +246,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         case 'ticket merge': return { ticket: tickets.merge(db, one!, two!) };
         case 'ticket relink': return { ticket: tickets.relink(db, one!, two!) };
         case 'ticket close': {
+          const owner = tickets.detail(db, one!).ticket;
+          // A job that started by itself waits as Ready to close until Antonio wrote in its chat
+          if (leads.selfStarted(db, owner) && !owner.owner_wrote_at) throw Object.assign(new tickets.TicketError('ticket.conflict', 'This job started by itself: end with STATUS: done and Antonio closes it'), { told: true });
           const ticket = tickets.close(db, one!, command.reason ?? '');
           return { ticket, lifecycle: db.prepare('SELECT lifecycle FROM ticket WHERE id=?').get(ticket)!.lifecycle };
         }

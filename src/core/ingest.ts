@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { enqueue, healthOk } from './jobs.ts';
-import { leadClient, noteForwards, queueForLead, syncLeads } from './lead.ts';
+import { leadClient, noteForwards, returnToLead, syncLeads } from './lead.ts';
 import { syncNow } from './retitle.ts';
 import { assessmentPayload, attachBatch, batchPaused, messageVersions, pausedInputs, route } from './tickets.ts';
 import { utc } from './time.ts';
@@ -293,7 +293,7 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
       if (lead) {
         const given = db.prepare("SELECT t.lifecycle FROM batch b JOIN ticket t ON t.id=b.ticket WHERE b.id=? AND b.outcome='routed'").get(id);
         if (given?.lifecycle === 'active') continue;
-        if (given) { queueForLead(db, lead, id, now); continue; }
+        if (given) { returnToLead(db, lead, id, now); continue; }
         const seq = Number(db.prepare('SELECT COALESCE(MAX(id),0)+1 AS seq FROM job').get()!.seq);
         const used = db.prepare('SELECT 1 FROM job WHERE key=?').get(`triage:batch:${id}`) !== undefined;
         scheduled.add(enqueue(db, 'triage', `triage:batch:${id}${used ? `:${seq}` : ''}`, { batch: id, lead, message_versions: messageVersions(db, id) }));

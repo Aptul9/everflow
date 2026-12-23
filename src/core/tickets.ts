@@ -421,9 +421,10 @@ export function route(db: DatabaseSync, batch: number, at?: string, reopenDays =
     const row = getBatch(db, batch);
     // Input its lead gave to a job stays there; one a close left unread waits for schedule, which gives it back to the lead
     const given = row.ticket !== null && row.state === 'pending' && ['routed', 'forward'].includes(String(row.outcome)) ? getTicket(db, row.ticket) : null;
-    if (given?.lead) {
+    if (given && (given.lead || db.prepare('SELECT 1 FROM lead_message WHERE batch=?1 UNION SELECT 1 FROM lead_share WHERE batch=?1').get(batch))) {
       const closed = given.lifecycle === 'done' || given.lifecycle === 'dismissed';
-      if (closed) db.prepare("UPDATE batch SET outcome='routed' WHERE id=?").run(batch);
+      if (closed && given.lead) db.prepare("UPDATE batch SET outcome='routed' WHERE id=?").run(batch);
+      else if (closed) db.prepare("UPDATE batch SET state='done',outcome='closed',done_at=? WHERE id=?").run(now, batch);
       return { ticket: given.id, mode: closed ? 'closed' : 'forward', candidates: [], context: [] };
     }
     const linked = db.prepare("SELECT ticket FROM ticket_conversation WHERE conversation=? AND kind IN ('primary','linked')").get(row.conversation);
@@ -818,7 +819,8 @@ function closeFuture(db: DatabaseSync, ticket: number, at: string, keepUnseen = 
     const id = Number(batch.id);
     if (protectedBatches.has(id)) continue;
     // Its cancelled forward is replaced on the next schedule, which reopens the ticket for it
-    if (keepUnseen && unseenAtClose(db, getBatch(db, id), owner, at)) db.prepare("UPDATE batch SET outcome='routed' WHERE id=?").run(id);
+    // On a lead's job the lead judges it again: a newer turn says nothing about input still waiting for its own
+    if (keepUnseen && (owner.lead ? !getBatch(db, id).prompt_id : unseenAtClose(db, getBatch(db, id), owner, at))) db.prepare("UPDATE batch SET outcome='routed' WHERE id=?").run(id);
     else db.prepare("UPDATE batch SET state='done',outcome='closed',done_at=? WHERE id=?").run(at, id);
   }
 }
@@ -834,7 +836,7 @@ function finishTicket(db: DatabaseSync, ticket: number, lifecycle: 'done' | 'dis
     if (row.lifecycle === 'done' || row.lifecycle === 'dismissed') return ticket;
     closeFuture(db, ticket, now, lifecycle === 'done');
     const reportAt = row.report_at && utc(row.report_at) > now ? row.report_at : now;
-    db.prepare("UPDATE ticket SET lifecycle=?,closed_at=?,report='done',report_line=?,report_at=?,last_activity_at=?,dismissed_by=? WHERE id=?")
+    db.prepare("UPDATE ticket SET lifecycle=?,closed_at=?,report='done',report_line=?,report_at=?,last_activity_at=?,dismissed_by=?,later_at=NULL WHERE id=?")
       .run(lifecycle, now, reason || (lifecycle === 'done' ? 'Closed manually' : 'Dismissed'), reportAt, now, actor === 'overview chat' ? 'overview_chat' : null, ticket);
     const base = `${lifecycle === 'done' ? 'close' : 'dismiss'}:ticket:${ticket}`;
     const existing = db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(base);
@@ -989,8 +991,9 @@ export function muteBatch(db: DatabaseSync, batch: number, minutes: number | nul
 
 export function muteTicket(db: DatabaseSync, ticket: number, minutes: number | null, at?: string): number[] {
   return transaction(db, () => {
-    getTicket(db, ticket);
-    return db.prepare("SELECT conversation FROM ticket_conversation WHERE ticket=? AND kind IN ('primary','linked') ORDER BY conversation").all(ticket)
+    // A lead's job has no conversation links: the chats its messages came from
+    return (getTicket(db, ticket).lead ? db.prepare('SELECT DISTINCT conversation FROM batch WHERE ticket=? ORDER BY conversation').all(ticket)
+      : db.prepare("SELECT conversation FROM ticket_conversation WHERE ticket=? AND kind IN ('primary','linked') ORDER BY conversation").all(ticket))
       .map((row) => mute(db, Number(row.conversation), minutes, at));
   });
 }
@@ -1151,7 +1154,7 @@ export function expireWaits(db: DatabaseSync, overdue: (since: string) => string
     const now = utc(at);
     const expired: number[] = [];
     for (const row of db.prepare(`SELECT id,COALESCE(report_at,last_activity_at,created_at) AS at FROM ticket
-      WHERE lifecycle='active' AND report='waiting_them' AND merged_into IS NULL ORDER BY id`).all()) {
+      WHERE lifecycle='active' AND report='waiting_them' AND merged_into IS NULL AND later_at IS NULL ORDER BY id`).all()) {
       const ticket = Number(row.id);
       const reason = overdue(String(row.at).slice(0, 10));
       if (!reason || stage(db, ticket) !== 'Waiting on them') continue;

@@ -31,7 +31,7 @@ export function approve(cfg: Config, db: DatabaseSync, ticket: number, note = ''
     }
     if (owner.lifecycle !== 'proposed') throw new TicketError('ticket.conflict', 'Only a proposed ticket can be approved');
     const now = utc();
-    db.prepare("UPDATE ticket SET lifecycle='active',approved_at=?,approval_note=?,last_activity_at=? WHERE id=?").run(now, note, now, ticket);
+    db.prepare("UPDATE ticket SET lifecycle='active',approved_at=?,approval_note=?,last_activity_at=?,lead=CASE WHEN lead='unrouted' THEN 'job' ELSE lead END WHERE id=?").run(now, note, now, ticket);
     db.prepare("INSERT INTO timeline(ticket,at,kind,actor,body,event_key) VALUES (?,?,'approval','you',?,?)")
       .run(ticket, now, discuss ? ['Discuss in chat first', note].filter(Boolean).join('\n') : note, `approval:ticket:${ticket}`);
     enqueue(db, 'start_chat', `start:ticket:${ticket}`, discuss ? { discuss: true } : {}, ticket);

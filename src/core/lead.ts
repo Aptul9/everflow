@@ -40,6 +40,10 @@ function event(db: DatabaseSync, ticket: number, at: string, kind: 'triage' | 's
 
 // The one client with a lead a batch belongs to; null sends the batch down the usual path
 export function leadClient(db: DatabaseSync, cfg: Pick<Config, 'clients'>, batch: number): string | null {
+  // Part of a split batch may name no address of the client any more: what it was given to says whose it is
+  const known = db.prepare(`SELECT t.client FROM batch b JOIN ticket t ON t.id=b.ticket WHERE b.id=?1 AND t.lead IS NOT NULL
+    UNION SELECT client FROM lead_message WHERE batch=?1`).get(batch)?.client;
+  if (typeof known === 'string' && cfg.clients[known]?.lead) return known;
   const clients = batchClients(db, cfg, batch);
   return clients.length === 1 && cfg.clients[clients[0]!]?.lead ? clients[0]! : null;
 }
@@ -67,7 +71,20 @@ export function queueForLead(db: DatabaseSync, client: string, batch: number, at
     const queue = db.prepare(`INSERT INTO lead_message(message,client,batch,queued_at) VALUES (?,?,?,?)
       ON CONFLICT(message) DO UPDATE SET client=excluded.client,batch=excluded.batch,queued_at=excluded.queued_at,held_seconds=0,turn=NULL,
         settled_at=NULL,action=NULL,reason=NULL,note=NULL`);
-    for (const message of batchMessages(db, batch)) if (!message.sender_is_me) queue.run(message.id, client, batch, now);
+    for (const message of batchMessages(db, batch)) if (!message.sender_is_me && message.batch === batch) queue.run(message.id, client, batch, now);
+  });
+}
+
+// Input a job was closed on without reading it goes back to the lead. A request quoted from another job's message stays that
+// job's: the lead is told about it instead
+export function returnToLead(db: DatabaseSync, client: string, batch: number, at?: string): void {
+  transaction(db, () => {
+    const now = utc(at), ticket = Number(db.prepare('SELECT ticket FROM batch WHERE id=?').get(batch)!.ticket);
+    const messages = batchMessages(db, batch), shared = messages.filter((message) => message.batch !== batch);
+    if (shared.length) db.prepare("INSERT INTO lead_update(client,ticket,kind,text,at) VALUES (?,?,'overlap',?,?)").run(client, ticket,
+      `closed before it read its part of these messages, which stay on their first job: ${shared.map((message) => `${message.id} "${(message.text ?? '').replace(/\s+/g, ' ').slice(0, 150)}"`).join('; ')}. Give them to a job if that part is still open`, now);
+    if (messages.some((message) => message.batch === batch && !message.sender_is_me)) queueForLead(db, client, batch, now);
+    else db.prepare("UPDATE batch SET state='done',outcome='closed',done_at=? WHERE id=?").run(now, batch);
   });
 }
 
@@ -81,6 +98,18 @@ function queued(db: DatabaseSync, client: string, messages: readonly number[]): 
     }
     return row;
   });
+}
+
+// The message is this ticket's own input or quoted there
+const holds = (db: DatabaseSync, ticket: number, message: number) => batchMessagesOf(db, ticket).has(message);
+const batchMessagesOf = (db: DatabaseSync, ticket: number) => new Set(db.prepare(`SELECT m.id FROM batch b JOIN message m ON m.batch=b.id WHERE b.ticket=?1
+  UNION SELECT s.message FROM batch b JOIN lead_share s ON s.batch=b.id WHERE b.ticket=?1`).all(ticket).map((row) => Number(row.id)));
+
+// The ticket an identical command made the first time
+function madeBefore(db: DatabaseSync, client: string, kind: 'job' | 'you', title: string, messages: readonly number[]): number | null {
+  const row = db.prepare("SELECT id FROM ticket WHERE client=? AND lead=? AND title=? AND lifecycle IN ('proposed','active') ORDER BY id DESC").all(client, kind, title)
+    .find((ticket) => messages.every((message) => holds(db, Number(ticket.id), message)));
+  return row ? Number(row.id) : null;
 }
 
 const openRow = (row: QueuedMessage) => row.settled_at === null || row.action === 'skip';
@@ -186,7 +215,12 @@ export function assignMessages(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, clie
     const now = utc(at);
     const rows = queued(db, client, messages);
     refuseUnrouted(rows);
-    if (rows.every((row) => !openRow(row) && row.ticket === ticket)) return ticket;
+    if (rows.every((row) => !openRow(row) && holds(db, ticket, row.message))) {
+      const note = options.note?.trim();
+      if (note && !rows.some((row) => row.note === note) && !db.prepare('SELECT 1 FROM lead_note WHERE ticket=? AND text=?').get(ticket, note)) noteForJob(db, ticket, note, now);
+      if (options.urgent) resumeTicket(db, ticket, now, 'Resumed: urgent input');
+      return ticket;
+    }
     const target = receiving(db, cfg, client, ticket, now);
     give(db, rows, target, 'assign', now, options.note);
     if (options.urgent) resumeTicket(db, ticket, now, 'Resumed: urgent input');
@@ -204,13 +238,13 @@ export function openJob(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: str
     const now = utc(at);
     const rows = queued(db, client, messages);
     // The same command again: the job it opened the first time
-    const made = rows[0]!.action === 'open' ? rows[0]!.ticket : null;
-    if (made !== null && rows.every((row) => row.ticket === made) && ticketRow(db, made).title === title) return made;
+    const made = rows.some(openRow) ? null : madeBefore(db, client, 'job', title, rows.map((row) => row.message));
+    if (made !== null) return made;
     if (!fields.move) refuseUnrouted(rows);
     if (fields.related !== undefined) clientTicket(db, client, fields.related);
     const id = Number(db.prepare(`INSERT INTO ticket(title,client,summary,ask,lifecycle,lead,lead_related,created_at,approved_at,approval_note,last_activity_at)
       VALUES (?,?,?,?,'active','job',?,?,?,'',?)`).run(title, client, fields.summary.trim(), fields.ask.trim(), fields.related ?? null, now, now, now).lastInsertRowid);
-    event(db, id, now, 'triage', `Opened by the lead${fields.related === undefined ? '' : `, related to #${fields.related}`}`);
+    db.prepare("INSERT INTO timeline(ticket,at,kind,actor,body,event_key) VALUES (?,?,'triage','lead',?,?)").run(id, now, `Opened by the lead${fields.related === undefined ? '' : `, related to #${fields.related}`}`, `lead-open:ticket:${id}`);
     if (fields.move) {
       take(db, rows, ticketRow(db, id), now);
       settle(db, rows.map((row) => row.message), 'open', id, now, fields.note === undefined ? {} : { note: fields.note });
@@ -242,8 +276,8 @@ export function personalTicket(db: DatabaseSync, client: string, messages: reado
     const now = utc(at);
     const rows = queued(db, client, messages);
     refuseUnrouted(rows);
-    const made = rows[0]!.action === 'you' ? rows[0]!.ticket : null;
-    if (made !== null && rows.every((row) => row.ticket === made) && (fields.ticket ?? made) === made) return made;
+    const made = rows.some(openRow) ? null : madeBefore(db, client, 'you', fields.title.trim().slice(0, 200), rows.map((row) => row.message));
+    if (made !== null && (fields.ticket ?? made) === made) return made;
     const id = makePersonal(db, client, fields, now);
     const to = { ticket: id, state: 'done' as const, outcome: 'proposed' };
     const open = rows.filter(openRow).map((row) => row.message);
@@ -281,6 +315,10 @@ export function noteForJob(db: DatabaseSync, ticket: number, text: string, at?: 
 export const noteForwards = (db: DatabaseSync) => db.prepare(`SELECT DISTINCT n.ticket FROM lead_note n JOIN ticket t ON t.id=n.ticket WHERE n.turn IS NULL
   AND t.lifecycle='active' AND t.approved_at IS NOT NULL AND t.later_at IS NULL ORDER BY n.ticket`).all().map((row) => Number(row.ticket));
 
+const openedByLead = (db: DatabaseSync, ticket: number) => !!db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(`lead-open:ticket:${ticket}`);
+// What the lead made and Antonio neither started nor wrote in: only that may a routing command close
+const leadsOwn = (db: DatabaseSync, ticket: Ticket) => !ticket.owner_wrote_at && (ticket.lead !== 'job' ? ticket.lifecycle === 'proposed' : openedByLead(db, ticket.id) && selfStarted(db, ticket));
+
 const inputLeft = (db: DatabaseSync, ticket: number) => db.prepare('SELECT id FROM batch WHERE ticket=?').all(ticket)
   .some((batch) => batchMessages(db, Number(batch.id)).some((message) => !message.sender_is_me));
 
@@ -292,7 +330,7 @@ function take(db: DatabaseSync, rows: readonly QueuedMessage[], target: Ticket, 
   for (const source of new Set(moving.flatMap((row) => row.ticket !== null && !openRow(row) ? [row.ticket] : []))) {
     const owner = ticketRow(db, source);
     if (owner.lifecycle === 'done' || owner.lifecycle === 'dismissed') continue;
-    if (!inputLeft(db, source) && !owner.owner_wrote_at) dismiss(db, source, `Its messages were for #${target.id}`, now, 'agent');
+    if (!inputLeft(db, source) && leadsOwn(db, owner)) dismiss(db, source, `Its messages were for #${target.id}`, now, 'agent');
     else if (owner.lead !== 'you') {
       noteForJob(db, source, `These messages were not for this job and now belong to #${target.id}. Drop what you did with them:\n${moving.filter((row) => row.ticket === source)
         .map((row) => { const message = texts.get(row.message)!; return `- ${utc(message.sent_at).slice(0, 16)}Z ${message.sender_name || message.sender || message.source}: ${(message.text ?? '').replace(/\s+/g, ' ').slice(0, 200)}`; }).join('\n')}`, now);
@@ -321,7 +359,8 @@ export function joinJobs(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: st
     if (from.merged_into === target) return target;
     clientTicket(db, client, source);
     if (from.lead === 'you') throw invalid(`Ticket ${source} is a personal ticket`);
-    if (from.owner_wrote_at) throw conflict(`Antonio has written in the chat of #${source}; tell both jobs that they overlap instead`);
+    if (from.owner_wrote_at) throw conflict(`Antonio has written in the chat of #${source}; tell both jobs with lead note that they overlap instead`);
+    if (from.lifecycle !== 'proposed' && !leadsOwn(db, from)) throw conflict(`Antonio started #${source} himself; tell both jobs with lead note that they overlap instead`);
     const to = receiving(db, cfg, client, target, now);
     const inputs = db.prepare('SELECT id FROM batch WHERE ticket=? ORDER BY id').all(source).flatMap((batch) => batchMessages(db, Number(batch.id)))
       .filter((message) => !message.sender_is_me && message.batch !== null).map((message) => message.id);
@@ -330,6 +369,8 @@ export function joinJobs(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: st
       place(db, own, jobPlacement(to), now, true);
       for (const id of own) db.prepare("UPDATE lead_message SET ticket=?,action='assign' WHERE message=?").run(target, id);
     }
+    const quoted = inputs.filter((id) => !own.includes(id) && !holds(db, target, id));
+    if (quoted.length) shareMessages(db, quoted, jobPlacement(to), now);
     if (from.lifecycle === 'proposed' || from.lifecycle === 'active') dismiss(db, source, `Same work as #${target}`, now, 'agent');
     db.prepare("UPDATE ticket SET lifecycle='done',merged_into=?,halt='move' WHERE id=?").run(target, source);
     event(db, source, now, 'merge', `Joined into #${target}`);
@@ -339,8 +380,8 @@ export function joinJobs(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: st
   });
 }
 
-// A job no one has approved: opened by the lead, or a ticket of its client without Antonio's Start
-export const selfStarted = (db: DatabaseSync, ticket: Pick<Ticket, 'id' | 'lead'>) => ticket.lead === 'job'
+// A job no one has approved: opened by the lead, also once the lead is off, or a ticket of its client without Antonio's Start
+export const selfStarted = (db: DatabaseSync, ticket: Pick<Ticket, 'id' | 'lead'>) => (ticket.lead === 'job' || openedByLead(db, ticket.id))
   && !db.prepare('SELECT 1 FROM timeline WHERE event_key=?').get(`approval:ticket:${ticket.id}`);
 
 export const pendingNotes = (db: DatabaseSync, ticket: number) => db.prepare('SELECT id,text FROM lead_note WHERE ticket=? AND turn IS NULL ORDER BY id').all(ticket)
@@ -363,6 +404,9 @@ export function putLater(db: DatabaseSync, ticket: number, at?: string): number 
     if (!row.lead || row.lifecycle !== 'active' && row.lead !== 'you' || row.lifecycle !== 'active' && row.lifecycle !== 'proposed') throw conflict(`Ticket ${ticket} is not an open job or personal ticket of a lead`);
     if (row.later_at) return ticket;
     db.prepare('UPDATE ticket SET later_at=?,halt=? WHERE id=?').run(now, row.session_id ? 'later' : row.halt ?? null, ticket);
+    // Input not sent yet waits without holding a chat slot
+    db.prepare("UPDATE turn SET reserved_at=NULL WHERE ticket=? AND state='prepared' AND id IN (SELECT turn_id FROM job WHERE ticket=? AND state='queued')").run(ticket, ticket);
+    db.prepare("UPDATE job SET reserved_at=NULL WHERE ticket=? AND state='queued' AND kind IN ('start_chat','forward')").run(ticket);
     event(db, ticket, now, 'status', 'Put aside for later');
     return ticket;
   });
@@ -372,7 +416,7 @@ export function putLater(db: DatabaseSync, ticket: number, at?: string): number 
 export function stopJob(db: DatabaseSync, ticket: number, reason = '', at?: string): number {
   return transaction(db, () => {
     dismiss(db, ticket, reason, at);
-    db.prepare("UPDATE ticket SET halt='stop',later_at=NULL WHERE id=? AND session_id IS NOT NULL").run(ticket);
+    db.prepare("UPDATE ticket SET later_at=NULL,halt=CASE WHEN session_id IS NULL THEN NULL ELSE 'stop' END WHERE id=?").run(ticket);
     return ticket;
   });
 }
@@ -383,7 +427,7 @@ export function resumeTicket(db: DatabaseSync, ticket: number, at?: string, reas
   return transaction(db, () => {
     const now = utc(at), row = ticketRow(db, ticket);
     if (!row.later_at) return ticket;
-    db.prepare('UPDATE ticket SET later_at=NULL,last_activity_at=? WHERE id=?').run(now, ticket);
+    db.prepare('UPDATE ticket SET later_at=NULL,halt=CASE WHEN halt=\'later\' THEN NULL ELSE halt END,last_activity_at=? WHERE id=?').run(now, ticket);
     event(db, ticket, now, 'status', reason);
     if (row.lifecycle === 'active' && row.session_id) noteForJob(db, ticket, RECHECK, now);
     return ticket;
@@ -435,6 +479,25 @@ export function tellLead(db: DatabaseSync, cfg: Pick<Config, 'clients'>, ticket:
   return Number(db.prepare('INSERT INTO lead_update(client,ticket,kind,text,at) VALUES (?,?,?,?,?)').run(row.client, ticket, kind, text.trim().slice(0, 1_000), utc(at)).lastInsertRowid);
 }
 
+// Text from the lead for one job, such as that another one overlaps
+export function noteJob(db: DatabaseSync, client: string, ticket: number, text: string, at?: string): number {
+  if (!text.trim()) throw invalid('The note needs a text');
+  checkNote(text);
+  const row = clientTicket(db, client, ticket);
+  if (row.lead === 'you' || row.lifecycle !== 'active') throw invalid(`Ticket ${ticket} is not a running job`);
+  if (!db.prepare('SELECT 1 FROM lead_note WHERE ticket=? AND text=? AND turn IS NULL').get(ticket, text.trim())) noteForJob(db, ticket, text, at);
+  return ticket;
+}
+
+// The time the daemon was down is not the lead's either. since: its last sign of life
+export function holdDowntime(db: DatabaseSync, since: string, at?: string): void {
+  const now = Date.parse(utc(at));
+  for (const row of db.prepare('SELECT message,queued_at FROM lead_message WHERE settled_at IS NULL').all()) {
+    const seconds = Math.round((now - Math.max(Date.parse(since), Date.parse(String(row.queued_at)))) / 1_000);
+    if (seconds > 60) db.prepare('UPDATE lead_message SET held_seconds=held_seconds+? WHERE message=?').run(seconds, row.message!);
+  }
+}
+
 export interface LeadJob {
   id: number; kind: 'job' | 'personal' | 'not routed'; column: string; title: string; ask: string; report: string | null; closed: string | null;
   conversations: { id: number; title: string | null }[]; last_activity_at: string | null;
@@ -458,7 +521,9 @@ export function leadJobs(db: DatabaseSync, cfg: Pick<Config, 'jobs'>, client: st
 }
 
 export function waitingMessages(db: DatabaseSync, client: string): QueuedMessage[] {
-  return db.prepare('SELECT * FROM lead_message WHERE client=? AND settled_at IS NULL ORDER BY queued_at,message').all(client) as unknown as QueuedMessage[];
+  // An edited message left its batch: it comes back through triage, and until then this row stands for nothing
+  return db.prepare(`SELECT l.* FROM lead_message l JOIN message m ON m.id=l.message AND m.batch=l.batch
+    WHERE l.client=? AND l.settled_at IS NULL ORDER BY l.queued_at,l.message`).all(client) as unknown as QueuedMessage[];
 }
 
 // Messages the lead did not settle in time become one proposed ticket per conversation, joined by later ones of that conversation

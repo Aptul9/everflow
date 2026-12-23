@@ -109,7 +109,7 @@ function leadViews(db: DatabaseSync, cfg: Config): LeadView[] {
   if (!clients.length || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lead_message'").get()) return [];
   return clients.map((client) => {
     const session = db.prepare('SELECT session_id,error FROM lead_session WHERE client=?').get(client);
-    const waiting = db.prepare('SELECT COUNT(*) AS n,MIN(queued_at) AS since FROM lead_message WHERE client=? AND settled_at IS NULL').get(client)!;
+    const waiting = db.prepare('SELECT COUNT(*) AS n,MIN(l.queued_at) AS since FROM lead_message l JOIN message m ON m.id=l.message AND m.batch=l.batch WHERE l.client=? AND l.settled_at IS NULL').get(client)!;
     return { client, session_id: (session?.session_id ?? null) as string | null, waiting: Number(waiting.n), since: waiting.since as string | null,
       routing: !!db.prepare("SELECT 1 FROM lead_turn WHERE client=? AND state IN ('prepared','admitted')").get(client), error: (session?.error ?? null) as string | null };
   });
