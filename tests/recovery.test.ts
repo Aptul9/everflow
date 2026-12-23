@@ -2,10 +2,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { openDb } from '../src/core/db.ts';
 import * as jobs from '../src/core/jobs.ts';
 import * as chat from '../src/core/chat.ts';
-import { close, merge } from '../src/core/tickets.ts';
+import { close, merge, stage } from '../src/core/tickets.ts';
 import { connect } from '../src/core/opencode.ts';
 import { saveSetting, storeModelOptions } from '../src/core/settings.ts';
 import { applySessionEvent } from '../src/core/retitle.ts';
+import { scheduleMaintenance } from '../src/core/runtime.ts';
 import { AT, addBatch, chatFixture, claimed, proposed, reopenByTriage, row } from './chat-support.ts';
 import { remoteSession, scriptedPeer, PEER_AT } from './opencode-support.ts';
 import { snapshot } from './support.ts';
@@ -369,6 +370,47 @@ test('failure that is not a rate limit leaves a pinned chat on its account', asy
   expect(f.peer.sessions.get(f.session)!.model).toEqual({ providerID: 'first', id: 'claude-sonnet-5-5' });
 });
 
+const NO_ROUTE = { type: 'provider.no-route', message: 'Model unavailable: pool/claude-opus-5-5' };
+
+test('chat whose model was removed moves to the default chat model and its recovery goes out at once', async () => {
+  await using f = await pinnedChat('pool/claude-opus-5-5', 'high', ['pool/claude-opus-5-6']);
+  f.cfg.opencode.model = 'pool/claude-opus-5-6';
+  saveSetting(f.db, 'chat.model', '');
+  saveSetting(f.db, 'chat.effort', '');
+  f.peer.finish(f.session, String(f.first.prompt_id), '', 'failed', NO_ROUTE);
+  await chat.collect(f.cfg, f.db, claimed(f.db, f.cfg));
+  expect(f.peer.sessions.get(f.session)!.model).toEqual({ providerID: 'pool', id: 'claude-opus-5-6' });
+  expect(f.db.prepare("SELECT next_at FROM job WHERE state='queued' AND kind='forward'").get()!.next_at).toBe(AT);
+  expect(f.db.prepare("SELECT body FROM timeline WHERE kind='failure'").get()!.body).toContain('chat moved to pool/claude-opus-5-6');
+  expect(f.db.prepare("SELECT recovery_count FROM turn WHERE kind='recovery'").get()!.recovery_count).toBe(1);
+});
+
+test('chat whose model was removed takes the model and effort chosen on the page before the config model', async () => {
+  await using f = await pinnedChat('pool/claude-opus-5-5', null, ['pool/claude-opus-5-6', 'first/claude-sonnet-5-6']);
+  f.cfg.opencode.model = 'pool/claude-opus-5-6';
+  saveSetting(f.db, 'chat.model', 'first/claude-sonnet-5-6');
+  saveSetting(f.db, 'chat.effort', 'high');
+  f.peer.finish(f.session, String(f.first.prompt_id), '', 'failed', NO_ROUTE);
+  await chat.collect(f.cfg, f.db, claimed(f.db, f.cfg));
+  expect(f.peer.sessions.get(f.session)!.model).toEqual({ providerID: 'first', id: 'claude-sonnet-5-6', variant: 'high' });
+});
+
+test('removed model still chosen on the page falls back to the config model; with no other model the chat stays', async () => {
+  await using f = await pinnedChat('pool/claude-opus-5-5', null, ['pool/claude-opus-5-6']);
+  f.peer.finish(f.session, String(f.first.prompt_id), '', 'failed', NO_ROUTE);
+  await chat.collect(f.cfg, f.db, claimed(f.db, f.cfg));
+  expect(f.peer.calls.some((call) => call.url.pathname.endsWith('/model'))).toBe(false);
+  const next = f.db.prepare("SELECT * FROM job WHERE state='queued' AND kind='forward'").get()!;
+  expect(String(next.next_at) > AT).toBe(true);
+  f.cfg.opencode.model = 'pool/claude-opus-5-6';
+  vi.setSystemTime(new Date(String(next.next_at)));
+  await chat.forward(f.cfg, f.db, claimed(f.db, f.cfg));
+  const recovery = f.db.prepare("SELECT * FROM turn WHERE kind='recovery'").get()!;
+  f.peer.finish(f.session, String(recovery.prompt_id), '', 'failed', NO_ROUTE);
+  await chat.collect(f.cfg, f.db, claimed(f.db, f.cfg));
+  expect(f.peer.sessions.get(f.session)!.model).toEqual({ providerID: 'pool', id: 'claude-opus-5-6' });
+});
+
 test('two nondependency recoveries maximum survives intervening dependency failure without budget reset', async () => {
   await using peer = await scriptedPeer();
   const { cfg, path } = chatFixture(peer.url);
@@ -403,6 +445,7 @@ test('two nondependency recoveries maximum survives intervening dependency failu
 
 async function exhausted(peer: Awaited<ReturnType<typeof scriptedPeer>>, cfg: ReturnType<typeof chatFixture>['cfg'], db: ReturnType<typeof openDb>) {
   const ticket = proposed(db);
+  addBatch(db, ticket);
   chat.approve(cfg, db, ticket, '');
   await chat.startChat(cfg, db, claimed(db, cfg));
   for (let index = 0; ; index++) {
@@ -436,6 +479,44 @@ test('manual retry of a collector parked on a spent recovery budget sends one mo
   const again = claimed(db, cfg);
   await chat.collect(cfg, db, again);
   expect(row(db, 'job', again.id)).toMatchObject({ state: 'parked', error_class: 'job' });
+});
+
+// The daemon's own path: maintenance queues the ticket's sync, the runtime claim takes it past the parked collector
+async function synced(cfg: ReturnType<typeof chatFixture>['cfg'], db: ReturnType<typeof openDb>) {
+  vi.setSystemTime(new Date(Date.now() + 10 * 60_000));
+  scheduleMaintenance(db, cfg);
+  for (let job = jobs.claim(db, cfg, 'sync-run', undefined, { runtime: true }); job; job = jobs.claim(db, cfg, 'sync-run', undefined, { runtime: true })) {
+    if (job.kind !== 'sync') continue;
+    await chat.sync(cfg, db, job);
+    expect(row(db, 'job', job.id)).toMatchObject({ state: 'done', failures: 0 });
+  }
+}
+
+test.each(['failed', 'lost'] as const)('a later reply with a valid STATUS settles a collector parked on a spent recovery budget, unless its input was lost (%s)', async (outcome) => {
+  await using peer = await scriptedPeer();
+  const { cfg, path } = chatFixture(peer.url);
+  cfg.jobs.turn_concurrency = 1;
+  using db = openDb(path);
+  const { ticket, collector } = await exhausted(peer, cfg, db);
+  db.prepare("UPDATE job SET payload=json_set(payload,'$.failed_result.outcome',?) WHERE id=?").run(outcome, collector);
+  const session = String(row(db, 'ticket', ticket).session_id);
+  const batch = Number(JSON.parse(String(db.prepare('SELECT batch_ids FROM turn ORDER BY id DESC LIMIT 1').get()!.batch_ids))[0]);
+  expect(row(db, 'batch', batch).outcome).toBe('failed');
+  // A STATUS older than the failure settles nothing
+  await connect(cfg).prompt(session, 'msg_before', 'Typed before the failure');
+  peer.finish(session, 'msg_before', 'STATUS: waiting_them | Bob: earlier answer', 'succeeded', undefined, PEER_AT - 1000);
+  await synced(cfg, db);
+  expect(row(db, 'job', collector).state).toBe('parked');
+  expect(stage(db, ticket)).toBe('Failed');
+  await connect(cfg).prompt(session, 'msg_typed', 'continue');
+  peer.finish(session, 'msg_typed', 'Done my part\nSTATUS: waiting_them | Francesco: public DNS record', 'succeeded', undefined, Date.now() + 1000);
+  await synced(cfg, db);
+  expect(row(db, 'ticket', ticket)).toMatchObject({ report: 'waiting_them', report_line: 'Francesco: public DNS record' });
+  const settled = outcome === 'failed';
+  expect(row(db, 'job', collector).state).toBe(settled ? 'done' : 'parked');
+  expect(row(db, 'batch', batch).outcome).toBe(settled ? 'forwarded' : 'failed');
+  expect(stage(db, ticket)).toBe(settled ? 'Waiting on them' : 'Failed');
+  expect(peer.sessions.get(session)!.title).toContain(settled ? '[Waiting on them]' : '[Failed]');
 });
 
 test('Done cancels a collector parked on a spent recovery budget so later input of the ticket is not held', async () => {

@@ -485,21 +485,22 @@ function projectedTitle(db: DatabaseSync, job: Job, pending: PendingReport): str
     report, lifecycle, pending: lifecycle === 'active' && tail.length > 0, settled: unreadBefore(db, pending).map((parked) => parked.id) }), lifecycle)}] #${owner.id} ${owner.title}`;
 }
 
-// Collectors of the same chat parked on a reply without a valid STATUS that completed before this report's reply
+// Collectors of the same chat a later reply's STATUS settles, their turn completed before that reply: parked on a reply without
+// a valid STATUS, or on a spent recovery budget. An input lost on the way never reached the chat, so no reply covers it
 function unreadBefore(db: DatabaseSync, pending: PendingReport): Job[] {
-  return db.prepare(`SELECT j.* FROM job j JOIN turn t ON t.id=json_extract(j.payload,'$.turn') WHERE j.ticket=? AND j.kind='collect'
-    AND j.state='parked' AND json_type(j.payload,'$.invalid_result')='object' AND t.session_id=?
-    AND json_extract(j.payload,'$.invalid_result.completed_at')<? ORDER BY j.id`).all(pending.ticket, pending.session_id, pending.result.completed_at)
+  return db.prepare(`SELECT j.* FROM job j JOIN turn t ON t.id=json_extract(j.payload,'$.turn') WHERE j.ticket=?1 AND j.kind='collect'
+    AND j.state='parked' AND t.session_id=?2 AND (json_extract(j.payload,'$.invalid_result.completed_at')<?3
+      OR json_extract(j.payload,'$.failed_result.outcome')<>'lost' AND json_extract(j.payload,'$.failed_result.completed_at')<?3) ORDER BY j.id`).all(pending.ticket, pending.session_id, pending.result.completed_at)
     .map((row) => ({ ...row, payload: JSON.parse(String(row.payload)) }) as unknown as Job);
 }
 
-// A later reply's STATUS settles a collector whose reply had none: its input was read, so its batches count as forwarded
-// and the input queued behind it goes on
+// A later reply's STATUS settles a collector whose reply had none or whose turn failed: the chat holds its input, so its
+// batches count as forwarded and the input queued behind it goes on
 function settleUnread(cfg: Config, db: DatabaseSync, job: Job, ticket: number, now: () => string): void {
   const turn = turnRow(db, Number(job.payload.turn));
-  for (const batch of turn.batch_ids) db.prepare("UPDATE batch SET outcome='forwarded' WHERE id=? AND outcome='report_error'").run(batch);
+  for (const batch of turn.batch_ids) db.prepare("UPDATE batch SET outcome='forwarded' WHERE id=? AND outcome IN ('report_error','failed')").run(batch);
   tailJob(cfg, db, job, ticket, now);
-  timeline(db, ticket, now(), 'chat', `Input ${turn.prompt_id} ended without a valid STATUS; a later reply's STATUS settles it`, `settled:collect:${job.id}`);
+  timeline(db, ticket, now(), 'chat', `Input ${turn.prompt_id} ${turn.outcome === 'succeeded' ? 'ended without a valid STATUS' : 'failed'}; a later reply's STATUS settles it`, `settled:collect:${job.id}`);
 }
 
 // The reply a parked collector already reports as having no valid STATUS fails no sync on top of it
@@ -615,10 +616,26 @@ function rateLimited(error: unknown): boolean {
   return /rate_limit_error|"provider\.rate-limit"|"status":429\b/.test(text);
 }
 
+// OpenCode no longer offers the model the chat was created with
+function modelGone(error: unknown): boolean {
+  return (error as { type?: unknown } | null)?.type === 'provider.no-route';
+}
+
+// A chat whose model is gone takes the one new ticket chats run with, else the config model.
 // The config chat model names the pool provider (Meridian priority routing across every account). A chat pinned to one account
 // that hit that account's limit moves to the pool: same model when the pool offers it, else the config model. Returns the model
 // it moved to, or null when the chat already runs on the pool (every account spent) or has no known model.
 async function failover(cfg: Config, db: DatabaseSync, turn: Turn, error: unknown, peer: Peer, signal?: AbortSignal): Promise<string | null> {
+  if (modelGone(error)) {
+    const current = (await peer.get(turn.session_id, signal)).model;
+    const choice = modelChoice(db, cfg, 'chat');
+    const next = [{ model: choice.model, effort: choice.effort }, { model: cfg.opencode.model, effort: null }]
+      .find(({ model }) => model.indexOf('/') > 0 && model !== `${current?.providerID}/${current?.id}`);
+    if (!current || !next) return null;
+    const split = next.model.indexOf('/');
+    await peer.switchModel(turn.session_id, { providerID: next.model.slice(0, split), id: next.model.slice(split + 1), ...(next.effort ? { variant: next.effort } : {}) }, signal);
+    return next.model;
+  }
   const at = cfg.opencode.model.indexOf('/');
   if (at <= 0 || !rateLimited(error)) return null;
   const pool = cfg.opencode.model.slice(0, at);
@@ -670,7 +687,7 @@ ${quoteMessages(db, own.messages)}`;
       batch_ids: turn.batch_ids, pending_batch_ids: ids(current.payload.pending_batch_ids) }, turn.ticket);
     const health = db.prepare("SELECT detail FROM health WHERE dependency='opencode:execution'").get();
     const failures = Number(health ? JSON.parse(String(health.detail)).consecutive_errors ?? 0 : 0) + 1;
-    // A chat just moved off a spent account goes on at once on the pool instead of waiting out that account's reset
+    // A chat just moved off a spent account or a removed model goes on at once instead of waiting out a backoff
     const due = movedTo ? now() : after(now(), backoff(dependent ? failures : 1, cfg.jobs, failure.retry_after, Math.random(), now()));
     db.prepare('UPDATE job SET turn_id=?,reserved_at=?,next_at=? WHERE id=?').run(id, turn.reserved_at ?? now(), due, queued);
     db.prepare('UPDATE job SET payload=? WHERE id=?').run(JSON.stringify({ ...current.payload, failed_result: result, recovery_turn: id }), job.id);
