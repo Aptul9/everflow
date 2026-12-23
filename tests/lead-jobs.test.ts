@@ -46,6 +46,7 @@ describe('a job the lead opened', () => {
     expect(text).not.toContain('Approval timestamp');
     expect(text).toContain('Same package as the mail');
     expect(text).toContain(`#${earlier} Older job`);
+    expect(f.ticket(job).lead_related).toBe(earlier);
     expect(text).toContain('Earlier talk');
     expect(text).toContain('My earlier answer');
     expect(text).toContain(`lead tell ${job}`);

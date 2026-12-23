@@ -285,7 +285,7 @@ function refineBatch(db: DatabaseSync): void {
   // later_at: put aside by Antonio; owner_wrote_at: his first message in the ticket's chat; halt: a running turn to interrupt
   for (const column of ['cleared_at', 'chat_running_at', 'initiative', 'origin', 'why', 'dismissed_by', 'asking', 'prior', 'lead', 'lead_related', 'later_at', 'owner_wrote_at', 'halt']) {
     if (!db.prepare('PRAGMA table_info(ticket)').all().some((row) => row.name === column)) {
-      transaction(db, () => db.exec(`ALTER TABLE ticket ADD COLUMN ${column} TEXT`));
+      transaction(db, () => db.exec(`ALTER TABLE ticket ADD COLUMN ${column} ${column === 'lead_related' ? 'INTEGER' : 'TEXT'}`));
     }
   }
   if (!hasTable(db, 'source_mute')) db.exec(sourceMuteTable);
