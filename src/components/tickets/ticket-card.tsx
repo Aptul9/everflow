@@ -1,6 +1,6 @@
 'use client';
 
-import { BookOpen, Check, Clock, ExternalLink, GitCommitVertical, LoaderCircle, Maximize2, MessageSquarePlus, MessagesSquare, Paperclip, Play, RotateCcw, RotateCw, X } from 'lucide-react';
+import { BookOpen, Check, CirclePause, Clock, ExternalLink, GitCommitVertical, LoaderCircle, Maximize2, MessageSquarePlus, MessagesSquare, Paperclip, Play, RotateCcw, RotateCw, Route, X } from 'lucide-react';
 import { Sparkles } from '../initiatives/client-chat.tsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { SourceMessage, TicketCard as CardData, TicketDetail } from '../../lib/web-types.ts';
@@ -255,6 +255,16 @@ function TicketDetails({ ticket, now, badge }: { ticket: CardData; now: number; 
   </Expand>;
 }
 
+const leadLabels = { job: ['lead', 'Opened and fed by the client\'s lead'], you: ['you', 'Only you can do this one: no agent works on it'],
+  unrouted: ['not routed', 'The lead did not place these messages in time'] } as const;
+
+// Hands the messages of a card or a skipped batch to the client's lead, with a note
+export function GiveToLead(props: { what: string; wide?: boolean; disabled: boolean; onGive: (note: string) => Promise<unknown> }) {
+  return <ActionDialog label={`Give ${props.what} to the lead`} display={props.wide === false ? 'To lead' : 'Give to lead'} title={`Give ${props.what} to the lead`} confirm="Give to lead" safe size="sm"
+    description="The lead puts the messages on the job they belong to, or opens one. This card closes." field="Note for the lead (optional)" placeholder="What this is about, or the job it belongs to"
+    icon={<Route aria-hidden="true" />} className={cn('h-9 min-w-0 sm:h-8', props.wide && 'col-span-2')} disabled={props.disabled} onConfirm={(note) => props.onGive(note.trim())} />;
+}
+
 const chatLink = 'inline-flex shrink-0 items-center gap-1 rounded px-1 font-semibold underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring';
 
 export function TicketCard(props: {
@@ -283,10 +293,11 @@ export function TicketCard(props: {
   const [messagesOpen, setMessagesOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const keys = { start: `ticket:${ticket.id}:start`, discuss: `ticket:${ticket.id}:discuss`, dismiss: `ticket:${ticket.id}:dismiss`, close: `ticket:${ticket.id}:close`, clear: `ticket:${ticket.id}:clear`,
-    startNow: `ticket:${ticket.id}:start-now`, restore: `ticket:${ticket.id}:restore` };
+    startNow: `ticket:${ticket.id}:start-now`, restore: `ticket:${ticket.id}:restore`, later: `ticket:${ticket.id}:later`, lead: `ticket:${ticket.id}:lead` };
   const terminal = ticket.lifecycle === 'done' || ticket.lifecycle === 'dismissed';
   const error = props.errors[keys.start] || props.errors[keys.discuss] || props.errors[keys.dismiss] || props.errors[keys.close] || props.errors[keys.clear] || props.errors[keys.startNow]
-    || props.errors[keys.restore];
+    || props.errors[keys.restore] || props.errors[keys.later] || props.errors[keys.lead];
+  const job = ticket.lead === 'job' && ticket.lifecycle === 'active', personal = ticket.lead === 'you';
   const style = tones[tone(ticket)];
   const actions = props.enabled && !terminal;
   const starting = props.pending.has(keys.start);
@@ -334,6 +345,7 @@ export function TicketCard(props: {
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
         <Badge className={cn('border-transparent px-1.5 text-[11px]', style.badge)}>{ticket.lifecycle === 'proposed' ? 'Proposed' : ticket.stage}</Badge>
         {ticket.lifecycle === 'proposed' && ticket.stage === 'Failed' && <Badge variant="destructive" className="px-1.5 text-[11px]">Failed</Badge>}
+        {ticket.lead && <Badge variant="outline" title={leadLabels[ticket.lead][1]} className="px-1.5 text-[11px]">{leadLabels[ticket.lead][0]}</Badge>}
         {ticket.confidence !== null && <span className="text-muted-foreground"><span className="font-medium text-foreground tabular-nums">{Math.round(ticket.confidence * 100)}%</span> conf.</span>}
         {ticket.maybe_ticket !== null && <span className="rounded border border-dashed px-1 text-muted-foreground">Maybe #{ticket.maybe_ticket}</span>}
         {ticket.lifecycle === 'dismissed' && ticket.dismissed_by === 'overview_chat' && <Badge variant="outline" title="Dismissed by the client's Overview chat after your yes"
@@ -355,7 +367,7 @@ export function TicketCard(props: {
     </div>
     {/* Two equal columns: Start and Discuss over Done and Dismiss, so every label fits and nothing wraps alone; a wait's Discuss takes the row */}
     {actions && <div className="grid grid-cols-2 gap-1.5 border-t px-3 py-2">
-      {ticket.lifecycle === 'proposed' && props.chats && <>
+      {ticket.lifecycle === 'proposed' && !personal && props.chats && <>
         <Button type="button" size="sm" data-shortcut="s" data-action="start" title="Start (s)" aria-label={starting ? 'Saving Start' : 'Start'} className="h-9 min-w-0 sm:h-8" disabled={props.expired || starting}
           onClick={() => { void post(keys.start, `/api/ticket/${ticket.id}/start`).catch(() => {}); }}>
           {starting ? <RotateCw aria-hidden="true" className="animate-spin" /> : <Play aria-hidden="true" />}<span className="truncate">{starting ? 'Saving Start' : 'Start'}</span>
@@ -367,9 +379,13 @@ export function TicketCard(props: {
         placeholder="What was done by hand (optional)" size="sm" icon={<Check aria-hidden="true" />}
         className="h-9 min-w-0 sm:h-8" disabled={props.expired || props.pending.has(keys.close)}
         onConfirm={(reason) => post(keys.close, `/api/ticket/${ticket.id}/close`, { reason })} />
-      <ActionDialog label="Dismiss" display="Dismiss" title={`Dismiss ticket #${ticket.id}`} confirm="Confirm dismiss" shortcut="d" action="dismiss" mute="optional"
+      <ActionDialog label={job ? 'Stop' : 'Dismiss'} display={job ? 'Stop' : 'Dismiss'} title={job ? `Stop job #${ticket.id}` : `Dismiss ticket #${ticket.id}`} confirm={job ? 'Stop the job' : 'Confirm dismiss'} shortcut="d" action="dismiss" mute="optional"
         size="sm" icon={<X aria-hidden="true" />} className="h-9 min-w-0 sm:h-8" disabled={props.expired || props.pending.has(keys.dismiss)}
         onConfirm={(reason, mute) => post(keys.dismiss, `/api/ticket/${ticket.id}/dismiss`, mute === undefined ? { reason } : { reason, mute_minutes: mute })} />
+      {(job || personal) && <Button type="button" variant="outline" size="sm" className={cn('h-9 min-w-0 sm:h-8', job && 'col-span-2')} title="Put aside: no work on it until you resume it or something urgent arrives"
+        disabled={props.expired || props.pending.has(keys.later)} onClick={() => { void post(keys.later, `/api/ticket/${ticket.id}/later`).catch(() => {}); }}><CirclePause aria-hidden="true" />Later</Button>}
+      {ticket.lead && ticket.lead !== 'job' && !ticket.lead_shared && ticket.lifecycle === 'proposed' && <GiveToLead what={`ticket #${ticket.id}`} wide={!personal} disabled={props.expired || props.pending.has(keys.lead)}
+        onGive={(note) => post(keys.lead, `/api/ticket/${ticket.id}/lead`, note ? { note } : {})} />}
     </div>}
     {/* A proposal the Overview chat dismissed, never started: back to its column; a ticket the Overview refresh closed: back as it was */}
     {props.enabled && ticket.restorable && <div className="border-t px-3 py-2">

@@ -143,10 +143,22 @@ export function hasPendingInput(db: DatabaseSync, ticket: number, except = -1, r
   return db.prepare(`SELECT 1 WHERE ${pendingInputSql('$ticket', '$except', reading ? '1' : '0')}`).get({ ticket, except }) !== undefined;
 }
 
+// After a restart, unfinished input holds new input back until it is reconciled. Not a recovery waiting out its rate limit, nor
+// the input of a ticket put aside: neither moves on its own soon, and other tickets do not wait for it
+export function holdsInput(db: DatabaseSync, id: number, at?: string): boolean {
+  return !db.prepare(`SELECT 1 FROM job j JOIN turn t ON t.id=j.turn_id WHERE j.id=? AND j.state='queued' AND j.next_at>? AND t.kind='recovery' AND t.state='prepared'`).get(id, utc(at))
+    && !db.prepare("SELECT 1 FROM job j JOIN ticket t ON t.id=j.ticket WHERE j.id=? AND j.state='queued' AND j.kind IN ('start_chat','forward') AND t.later_at IS NOT NULL").get(id)
+    // Put aside and resumed since: it gave its slot back and nothing of it was sent, so it is new input itself
+    && !db.prepare("SELECT 1 FROM job WHERE id=? AND state='queued' AND kind IN ('start_chat','forward') AND turn_id IS NULL AND reserved_at IS NULL").get(id);
+}
+
 export function reclaimExpired(db: DatabaseSync, at?: string): void {
   const now = utc(at);
   db.prepare(`UPDATE job SET state='queued',lease_until=NULL,lease_token=NULL,run_id=NULL,updated_at=?
     WHERE state='running' AND lease_until<=?`).run(now, now);
+  // A daemon that died while a ticket was put aside: its unsent input waits without a slot
+  db.prepare(`UPDATE job SET reserved_at=NULL WHERE state='queued' AND turn_id IS NULL AND reserved_at IS NOT NULL AND kind IN ('start_chat','forward')
+    AND ticket IN (SELECT id FROM ticket WHERE later_at IS NOT NULL)`).run();
 }
 
 export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string, options: { runtime?: boolean; inputReady?: boolean } = {}): Job | null {
@@ -167,6 +179,7 @@ export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string,
         AND NOT (j.kind='sync' AND ${parkedCollector('earlier')})
         ${options.runtime ? "AND (earlier.kind NOT IN ('sync','archive','purge') OR earlier.state='running')" : ''})
       AND (j.kind<>'triage' OR ?<?)
+      AND (j.kind NOT IN ('start_chat','forward') OR NOT EXISTS (SELECT 1 FROM ticket aside WHERE aside.id=j.ticket AND aside.later_at IS NOT NULL))
       AND (j.kind NOT IN ('start_chat','forward') OR j.reserved_at IS NOT NULL OR j.turn_id IS NOT NULL OR ?<? OR json_extract(j.payload,'$.force')=1)
       AND (j.kind NOT IN ('sync','archive','purge') OR ?<?)
       ${options.runtime ? `AND (j.kind<>'triage' OR ?=1)

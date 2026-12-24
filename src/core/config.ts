@@ -93,6 +93,8 @@ const configSchema = z.looseObject({
     directory: z.string().min(1).optional(),
     // What is Antonio's work at this client, for triage (trusted text in its system prompt)
     role: z.string().max(2_000).optional(),
+    // One lead chat routes this client's relevant messages to its jobs, which start by themselves (core/lead.ts)
+    lead: z.boolean().optional(),
   })).default({}),
   // Initiatives on the Overview page: larger pieces of work, each summed up from its vault note. None configured, none run
   initiatives: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'initiative ids are kebab-case'), z.strictObject({

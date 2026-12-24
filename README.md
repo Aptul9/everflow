@@ -474,6 +474,18 @@ The server binds only `127.0.0.1`. Before Next.js routing, Host must be exactly 
 
 The Host/Origin/token controls protect local page actions. They do not constrain normal approved-chat tools or grant outward-send/shared-write approval.
 
+## Client lead
+
+`[clients.<name>] lead = true` gives a client one lead chat that routes its relevant messages to the right job. It is off by default, and a client without it works as described above.
+
+- Triage sorts the client's messages into noise, requests only Antonio can carry out and work ([lead-triage.ts](src/core/lead-triage.ts)). Noise goes to Skipped, a personal request becomes a card marked `you` with no chat, and work goes to the lead.
+- The lead is an ordinary OpenChamber chat titled `Lead <name>` ([lead-chat.ts](src/core/lead-chat.ts)). It settles each message with the `lead` commands of the CLI: to an existing job, to a new one, to a personal ticket or as skipped. It does no other work, and its turns take no chat slot.
+- A job the lead opens starts without a Start click. Its brief says nothing is approved: until Antonio says yes in its chat it reads, investigates and drafts. This is an instruction to the chat, with no technical block behind it. A job that finishes before he wrote there waits in Needs you as `Ready to close`.
+- A message not settled within 15 minutes becomes a proposed ticket marked `not routed`. Time without OpenChamber does not count.
+- **Stop** interrupts a job and closes it, **Later** puts it aside until Resume or urgent input, **Give to lead** hands over a personal, not routed or skipped card. A wrong routing is corrected by telling the lead in its chat, which runs `lead move`.
+- Switching on takes over the client's open tickets as jobs. Switching off turns them back into ordinary tickets and sends waiting messages to triage. Restart after changing it. Before going back to a build without leads, switch the lead off and restart once: such a build does not pick up messages still waiting for a lead.
+
+[lead-replay.ts](scripts/lead-replay.ts) replays past messages through triage and a real lead on a copy of the database, with no job chat started, and writes the routing to a report.
 ## Git metadata
 
 Tests run from the completed stage. Git provenance comes from the explicit source checkout `$source`, never staged `.git`. Generate a fresh read-only index inventory before each suite. This PowerShell block preserves an empty JSON array, paths containing spaces and a failing Git exit:

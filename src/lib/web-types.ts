@@ -58,6 +58,13 @@ export interface TicketCard {
   restorable: boolean;
   // Tickets of an initiative the latest Overview run created (new) or changed (updated); null elsewhere and on the board
   fresh: 'new' | 'updated' | null;
+  // Client with a lead: a job of its own, a request only Antonio can carry out, or messages the lead did not place in time
+  lead?: 'job' | 'you' | 'unrouted' | null;
+  // Quotes messages another job keeps: the lead has them already, so Give to lead is not offered
+  lead_shared?: boolean;
+  // Put aside since then, with the messages that arrived meanwhile
+  later_at?: string | null;
+  later_messages?: number;
   timeline_revision: string;
   messages: SourceMessage[];
   // Messages of the client's other chats and mail picked when triage proposed the ticket (or at its chat's start), newest first
@@ -108,8 +115,13 @@ export interface SkippedBatch {
   outcome: 'not_on_us' | 'backlog' | 'answered' | 'muted';
   created_at: string;
   reason: string | null;
+  // Its client has a lead: Give to lead is offered
+  lead?: boolean;
   messages: SourceMessage[];
 }
+
+// The lead chat of a client: messages waiting for it since when, whether it routes some now, its last error
+export interface LeadView { client: string; session_id: string | null; waiting: number; since: string | null; routing: boolean; error: string | null }
 
 // A batch waiting for or in triage, shown before its ticket exists
 export interface TriageBatch {
@@ -166,6 +178,9 @@ export interface OverviewState {
   // Tickets of each Overview initiative, by board column; they are not in groups. Finished cards stay 7 days
   initiatives: Record<string, Record<Group, TicketCard[]>>;
   skipped: SkippedBatch[];
+  // Clients with a lead, and the tickets Antonio put aside; those are not in groups
+  leads?: LeadView[];
+  later?: TicketCard[];
   triaging: TriageBatch[];
   agents: Agent[];
   // Model and effort the next triage call and the next new ticket chat use, and what the pickers can offer.

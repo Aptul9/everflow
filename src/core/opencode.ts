@@ -237,7 +237,7 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     return found as TurnDetail | null;
   };
   // The one session in these folders whose everflow tag has this store and this ticket or call, archived ones included
-  const tagged = async (directories: string[], store: string, field: 'ticket' | 'call', value: string | number, signal?: AbortSignal) => {
+  const tagged = async (directories: string[], store: string, field: 'ticket' | 'call' | 'lead', value: string | number, signal?: AbortSignal) => {
     const matches = new Set<string>();
     for (const directory of directories) for (const archived of [false, true]) {
       const cursors = new Set<string>();
@@ -307,6 +307,11 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     async findCall(store: string, call: string, directory: string, signal?: AbortSignal): Promise<string | null> {
       return tagged([directory], store, 'call', call, signal);
     },
+    async findLead(store: string, name: string, directory: string, signal?: AbortSignal): Promise<string | null> {
+      return tagged([directory], store, 'lead', name, signal);
+    },
+    // Ends the turn under way; the session stays and takes its next input
+    interrupt: (session: string, signal?: AbortSignal) => client.session.interrupt({ sessionID: session, resume: false }, request(signal)),
     get: (session: string, signal?: AbortSignal) => client.session.get({ sessionID: session }, request(signal)),
     rename: (session: string, title: string, signal?: AbortSignal) => client.session.update({ sessionID: session, title }, request(signal)),
     // The model the session's next provider turn runs on

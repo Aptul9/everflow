@@ -25,6 +25,24 @@ const callTable = `CREATE TABLE IF NOT EXISTS call_prep (
   start_at TEXT NOT NULL, end_at TEXT NOT NULL, session_id TEXT, prompt_id TEXT, title TEXT, asking TEXT, error TEXT,
   flagged INTEGER NOT NULL DEFAULT 1 CHECK (flagged IN (0,1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);`;
 
+// A client's lead (core/lead.ts): its chat, the deliveries to it, the messages waiting for or settled by it, messages quoted
+// in a second job, updates from job chats to the lead and notes from the lead to a job
+const leadTables = `
+CREATE TABLE IF NOT EXISTS lead_session (
+  client TEXT PRIMARY KEY, session_id TEXT, generation INTEGER NOT NULL DEFAULT 1, error TEXT, failures INTEGER NOT NULL DEFAULT 0, next_at TEXT, unreachable_at TEXT, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lead_turn (
+  id INTEGER PRIMARY KEY, client TEXT NOT NULL, session_id TEXT NOT NULL, prompt_id TEXT NOT NULL UNIQUE, text TEXT NOT NULL,
+  reminder INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL CHECK (state IN ('prepared','admitted','done','failed','cancelled')),
+  created_at TEXT NOT NULL, admitted_at TEXT, completed_at TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS lead_message (
+  message INTEGER PRIMARY KEY, client TEXT NOT NULL, batch INTEGER NOT NULL, queued_at TEXT NOT NULL, held_seconds INTEGER NOT NULL DEFAULT 0,
+  turn INTEGER, settled_at TEXT, action TEXT CHECK (action IN ('assign','open','you','skip','unrouted')), ticket INTEGER, reason TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS lead_message_waiting ON lead_message(client) WHERE settled_at IS NULL;
+CREATE TABLE IF NOT EXISTS lead_share (batch INTEGER NOT NULL, message INTEGER NOT NULL, PRIMARY KEY (batch, message));
+CREATE TABLE IF NOT EXISTS lead_update (
+  id INTEGER PRIMARY KEY, client TEXT NOT NULL, ticket INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL, turn INTEGER);
+CREATE TABLE IF NOT EXISTS lead_note (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL, turn INTEGER);`;
+
 // Messages of other chats and mail picked as context for a ticket (core/related.ts); no foreign key to message, so a
 // picked row never blocks message maintenance
 const contextTable = `CREATE TABLE IF NOT EXISTS ticket_context (
@@ -263,9 +281,11 @@ function refineBatch(db: DatabaseSync): void {
   // asking: JSON {id, text} of what the ticket's chat waits on Antonio for (its question, a permission request, a page
   // waiting on his choice); the card sits in Needs you meanwhile
   // prior: JSON of the state a ticket had before the Overview refresh closed it, written back on restore
-  for (const column of ['cleared_at', 'chat_running_at', 'initiative', 'origin', 'why', 'dismissed_by', 'asking', 'prior']) {
+  // lead: 'job', 'you' or 'unrouted' on the tickets of a client with a lead; lead_related: the earlier job quoted as context
+  // later_at: put aside by Antonio; owner_wrote_at: his first message in the ticket's chat; halt: a running turn to interrupt
+  for (const column of ['cleared_at', 'chat_running_at', 'initiative', 'origin', 'why', 'dismissed_by', 'asking', 'prior', 'lead', 'lead_related', 'later_at', 'owner_wrote_at', 'halt']) {
     if (!db.prepare('PRAGMA table_info(ticket)').all().some((row) => row.name === column)) {
-      transaction(db, () => db.exec(`ALTER TABLE ticket ADD COLUMN ${column} TEXT`));
+      transaction(db, () => db.exec(`ALTER TABLE ticket ADD COLUMN ${column} ${column === 'lead_related' ? 'INTEGER' : 'TEXT'}`));
     }
   }
   if (!hasTable(db, 'source_mute')) db.exec(sourceMuteTable);
@@ -326,6 +346,7 @@ export function openDb(path: string): DatabaseSync {
     refineBatch(db);
     db.exec(lookupIndexes);
     db.exec(callTable);
+    db.exec(leadTables);
     refineContext(db);
     refineStageMarks(db);
     db.exec('PRAGMA journal_mode = WAL');

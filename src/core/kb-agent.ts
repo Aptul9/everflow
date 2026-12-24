@@ -23,7 +23,7 @@ export class InvalidDecision extends Error {
   }
 }
 
-export function parseDecision(raw: string, candidates: readonly { id: number }[], clients: readonly string[]): Decision {
+export function parseObject(raw: string): unknown {
   // One ```json block around the whole answer is unwrapped; anything else around the JSON stays invalid
   const body = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```\s*$/.exec(raw)?.[1] ?? raw;
   let value: unknown;
@@ -36,7 +36,11 @@ export function parseDecision(raw: string, candidates: readonly { id: number }[]
     objects.at(-1)!.add(key);
   } });
   if (duplicate !== undefined) throw new InvalidDecision(raw, `Duplicate JSON key: ${JSON.stringify(duplicate)}`);
-  const parsed = modelDecisionSchema.safeParse(value);
+  return value;
+}
+
+export function parseDecision(raw: string, candidates: readonly { id: number }[], clients: readonly string[]): Decision {
+  const parsed = modelDecisionSchema.safeParse(parseObject(raw));
   if (!parsed.success) throw new InvalidDecision(raw, parsed.error.message);
   const decision = parsed.data;
   if (decision.ticket !== null && !candidates.some((candidate) => candidate.id === decision.ticket)) throw new InvalidDecision(raw, 'Ticket is not an offered candidate');
@@ -53,7 +57,7 @@ export interface AssessmentContext {
 export interface AssessmentInput {
   context: AssessmentContext;
   candidates: readonly { id: number }[];
-  mode: 'new' | 'update' | 'reopen' | 'follow';
+  mode: 'new' | 'update' | 'reopen' | 'follow' | 'lead';
 }
 
 export interface AssessmentOptions {
@@ -67,7 +71,7 @@ export interface AssessmentOptions {
   owned?: () => boolean;
 }
 
-class ObsoleteAssessment extends Error {}
+export class ObsoleteAssessment extends Error {}
 
 const searchArgs = z.strictObject({ query: z.string().min(1).max(VAULT_LIMITS.queryChars).refine((value) => value.trim().length > 0, 'Query must not be blank'), limit: z.number().int().min(1).max(VAULT_LIMITS.hits).optional() });
 const readArgs = z.strictObject({ path: z.string().max(1_024).refine(isNotePath, 'Unsafe relative Markdown note path'), cap: z.number().int().min(1).max(VAULT_LIMITS.noteBytes).optional() });
@@ -121,11 +125,16 @@ Timestamps, quotes, vault citations and other evidence belong in reason, never i
 summary, ask, proposal and reason may use light Markdown: **bold** for the key person, system or deadline, \`code\` for hosts, paths and versions, numbered lists for steps. No headings, tables or HTML.
 ${JSON.stringify(z.toJSONSchema(modelDecisionSchema))}`;
 
+// only: the one client a lead's triage judges
+export function clientRoles(cfg: Config, only?: string): string[] {
+  const roles = Object.entries(cfg.clients).flatMap(([name, client]) => client.role?.trim() && (!only || name === only) ? [`- ${name}: ${client.role.trim()}`] : []);
+  return roles.length ? [`Antonio's role per client, from his configuration (trusted). For a listed client, work outside its role is not on_us; clients not listed follow the rules above alone:\n${roles.join('\n')}`] : [];
+}
+
 function systemPrompt(cfg: Config): string {
   const guide = cfg.vault.guide?.trim();
-  const roles = Object.entries(cfg.clients).flatMap(([name, client]) => client.role?.trim() ? [`- ${name}: ${client.role.trim()}`] : []);
   return [system, ...(guide ? [`Vault layout, from Antonio's configuration (trusted): ${guide}`] : []),
-    ...(roles.length ? [`Antonio's role per client, from his configuration (trusted). For a listed client, work outside its role is not on_us; clients not listed follow the rules above alone:\n${roles.join('\n')}`] : [])].join('\n');
+    ...clientRoles(cfg)].join('\n');
 }
 
 function timeout(): DOMException { return new DOMException('Assessment wall budget exhausted', 'TimeoutError'); }
@@ -176,8 +185,14 @@ function retryTime(db: DatabaseSync, id: string): number {
   return typeof detail.retry_at === 'string' ? Date.parse(detail.retry_at) || 0 : 0;
 }
 
-export async function assess(cfg: Config, context: AssessmentContext, candidates: readonly { id: number }[], mode: AssessmentInput['mode'],
+export function assess(cfg: Config, context: AssessmentContext, candidates: readonly { id: number }[], mode: AssessmentInput['mode'],
   signal?: AbortSignal, options: AssessmentOptions = {}): Promise<Decision> {
+  return assessWith(cfg, { context, candidates, mode }, { system: systemPrompt(cfg), parse: (raw, current) => parseDecision(raw, current.candidates, current.context.allowed_clients) }, signal, options);
+}
+
+// One judgement on the triage routes with the read-only vault tools: the prompt and the answer it must give are the caller's
+export async function assessWith<T>(cfg: Config, input: AssessmentInput, contract: { system: string; parse: (raw: string, current: AssessmentInput) => T },
+  signal?: AbortSignal, options: AssessmentOptions = {}): Promise<T> {
   const now = options.now ?? Date.now;
   const deadline = now() + cfg.triage.timeout_seconds * 1_000;
   const check = () => {
@@ -196,7 +211,7 @@ export async function assess(cfg: Config, context: AssessmentContext, candidates
   // The chosen account goes first; a limited one is skipped until its retry time, so the others take over on their own
   const { routes: ids, model } = triageRoute(cfg, choice.model);
   const fetcher = options.fetch ?? fetch;
-  let current: AssessmentInput = { context, candidates, mode };
+  let current: AssessmentInput = input;
   let messages: ModelMessage[] | null = null;
   let calls = 0;
   let repaired = false;
@@ -233,7 +248,7 @@ export async function assess(cfg: Config, context: AssessmentContext, candidates
           method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01',
             'x-api-key': route.settings.apiKey ?? '', ...route.headers },
           body: JSON.stringify({ model, max_tokens: 2_200, ...(choice.effort ? { output_config: { effort: choice.effort } } : {}),
-            system: systemPrompt(cfg), messages, tools: readTools,
+            system: contract.system, messages, tools: readTools,
             tool_choice: { type: calls < cfg.triage.tool_limit ? 'auto' : 'none' } }), signal: requestSignal,
         });
         check();
@@ -302,7 +317,7 @@ export async function assess(cfg: Config, context: AssessmentContext, candidates
       }
       const raw = content.filter((block) => block.type === 'text').map((block) => block.text).join('');
       try {
-        const decision = parseDecision(raw, current.candidates, current.context.allowed_clients);
+        const decision = contract.parse(raw, current);
         check();
         return decision;
       }
