@@ -303,7 +303,7 @@ Client: ${owner.client ?? '(none)'}
 Summary: ${owner.summary}
 Ask: ${owner.ask}
 Proposal: ${owner.proposal}
-${machine ? "KB paths triage found in Everflow's own copy of the notes; one missing on this machine is no error, search this machine's instead" : 'KB paths to read first'}: ${owner.kb_notes}
+${machine ? `KB paths to read first, inside ${cfg.machines[machine]?.vault ?? 'the knowledge base'}; one missing is no error, search the knowledge base instead` : 'KB paths to read first'}: ${owner.kb_notes}
 ${discuss ? `Discussion opened: ${owner.approved_at}
 Antonio opened this chat to discuss the ticket before deciding. Nothing is approved yet: change nothing, send nothing and do not close the ticket; read-only checks are fine.
 Give your assessment of the ask and the proposal: whether it is right, the risks, the open points and what you would check. Then end with STATUS: needs_you until he tells you to proceed or to close.

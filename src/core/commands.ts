@@ -61,12 +61,13 @@ export function runCommand(db: DatabaseSync, cfg: Config, command: Command): unk
 }
 
 // What a chat on another machine may run: a job its client's messages, its client's tickets and its own word to the lead; a
-// lead the routing of its client. Nothing reaches another client.
-export interface CommandScope { client: string; ticket?: number }
+// lead the routing of its client; the Overview's chat the list and Dismiss. Nothing reaches another client.
+export interface CommandScope { client: string; ticket?: number; overview?: boolean }
 export interface CommandAnswer { command: string; ok: boolean; read: boolean; text: string }
 
 const JOB_COMMANDS: readonly string[] = ['messages search', 'ticket show', 'lead tell'];
 const LEAD_COMMANDS: readonly string[] = ['lead jobs', 'lead assign', 'lead open', 'lead you', 'lead skip', 'lead move', 'lead join', 'lead note', 'ticket show', 'messages search'];
+const OVERVIEW_COMMANDS: readonly string[] = ['ticket list', 'ticket dismiss'];
 export const MAX_COMMANDS = 40;
 const ANSWER_CHARS = 40_000;
 
@@ -91,11 +92,11 @@ export function words(line: string): string[] {
 
 function runScoped(db: DatabaseSync, cfg: Config, scope: CommandScope, line: string): { name: string; result: unknown } {
   const args = words(line), name = args.slice(0, 2).join(' ');
-  if (!(scope.ticket === undefined ? LEAD_COMMANDS : JOB_COMMANDS).includes(name)) throw refuse(`${name || 'This'} is not a command of this chat`);
+  if (!(scope.overview ? OVERVIEW_COMMANDS : scope.ticket === undefined ? LEAD_COMMANDS : JOB_COMMANDS).includes(name)) throw refuse(`${name || 'This'} is not a command of this chat`);
   const named = args.some((arg) => arg === '--client' || arg.startsWith('--client='));
   const command = parseCommand([...args, ...(named || name === 'ticket show' || name === 'lead tell' ? [] : ['--client', scope.client]),
     '--config', cfg._config_path, '--artifact', cfg._config_path]);
-  const client = command.lead?.client ?? command.search?.client;
+  const client = command.lead?.client ?? command.search?.client ?? command.scope?.client;
   if (client !== undefined && client !== scope.client) throw refuse(`This chat belongs to ${scope.client}`);
   if (name === 'lead tell' && command.args[0] !== scope.ticket) throw refuse(`This chat speaks for ticket ${scope.ticket} only`);
   if (name === 'ticket show' && db.prepare('SELECT client FROM ticket WHERE id=?').get(command.args[0]!)?.client !== scope.client) throw refuse(`Ticket ${command.args[0]} is not a ticket of ${scope.client}`);
@@ -109,7 +110,7 @@ export function answerCommands(db: DatabaseSync, cfg: Config, scope: CommandScop
     try {
       const { name, result } = runScoped(db, cfg, scope, line);
       const json = JSON.stringify(result);
-      return { command: line, ok: true, read: READS.includes(name), text: json.length > ANSWER_CHARS ? `${json.slice(0, ANSWER_CHARS)} [cut, ${json.length - ANSWER_CHARS} more characters: narrow the command]` : json };
+      return { command: line, ok: true, read: !!scope.overview || READS.includes(name), text: json.length > ANSWER_CHARS ? `${json.slice(0, ANSWER_CHARS)} [cut, ${json.length - ANSWER_CHARS} more characters: narrow the command]` : json };
     } catch (error) {
       if (error instanceof CliError) return { command: line, ok: false, read: false, text: 'Refused: unknown or missing option' };
       if (error instanceof tickets.TicketError) return { command: line, ok: false, read: false, text: `Refused: ${error.message}` };

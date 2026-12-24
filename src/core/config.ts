@@ -4,7 +4,7 @@ import { parse as parseToml } from 'smol-toml';
 import { parse as parseJsonc, printParseErrorCode } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { z } from 'zod';
-import { isNotePath, remoteDirectory } from './policy.ts';
+import { absoluteThere, clientMachine, isNotePath, remoteDirectory } from './policy.ts';
 import { utc } from './time.ts';
 
 const positive = z.number().int().positive();
@@ -93,8 +93,10 @@ const configSchema = z.looseObject({
     .refine((name) => name !== 'events' && name !== 'execution', 'events and execution are reserved names'), z.strictObject({
     // The machine's id in OpenChamber
     node: z.string().regex(/^[0-9a-f]{12}$/, 'node is the 12-character machine id of OpenChamber'),
-    // Where the knowledge base is on that machine, told to its chats
-    vault: z.string().min(1).max(1_024).optional(),
+    // Where the knowledge base is on that machine, its real path and no link: read by triage and the Overview, told to its chats
+    vault: z.string().min(1).max(1_024).refine(absoluteThere, 'vault must be an absolute path on that machine').optional(),
+    // How that vault is laid out, for triage, as [vault] guide is for the one here
+    guide: z.string().max(4_000).optional(),
     // provider/model of its new chats, when that machine does not have the model picked on the page
     model: z.string().regex(/^[\w.-]+\/[\w./:-]+$/, 'model must be provider/model').optional(),
   })).default({}),
@@ -142,8 +144,11 @@ const configSchema = z.looseObject({
     const issue = (key: string, message: string) => context.addIssue({ code: 'custom', path: ['clients', name, key], message });
     if (!Object.hasOwn(cfg.machines, client.machine)) issue('machine', `machine ${client.machine} is not in [machines]`);
     if (cfg.opencode.url) issue('machine', 'machine needs OpenChamber: leave [opencode] url empty');
-    const path = client.directory?.replaceAll('\\', '/');
-    if (!path || !/^(?:\/|[A-Za-z]:\/)/.test(path) || path.split('/').some((part) => part === '..' || part === '.')) issue('directory', 'a client on a machine needs directory, an absolute path on that machine');
+    if (!absoluteThere(client.directory)) issue('directory', 'a client on a machine needs directory, an absolute path on that machine');
+  }
+  for (const [id, initiative] of Object.entries(cfg.initiatives)) {
+    const machine = clientMachine(cfg, initiative.client);
+    if (machine !== null && !cfg.machines[machine]?.vault) context.addIssue({ code: 'custom', path: ['initiatives', id, 'note'], message: `the notes of ${initiative.client} are on ${machine}: set [machines.${machine}] vault` });
   }
 });
 

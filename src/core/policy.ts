@@ -35,6 +35,12 @@ export function remoteDirectory(node: string, path: string): string {
   return `/nodes/${node}${there.startsWith('/') || !there ? '' : '/'}${there}`;
 }
 
+// An absolute path on another machine, POSIX or Windows, with no way up
+export function absoluteThere(path: string | undefined): boolean {
+  const there = path?.replaceAll('\\', '/');
+  return !!there && /^(?:\/|[A-Za-z]:\/)/.test(there) && !there.split('/').some((part) => part === '..' || part === '.');
+}
+
 // The machine a client's chats run on ([clients.<name>] machine); null is the one Everflow runs on
 export function clientMachine(cfg: Pick<Config, 'clients'>, client: string | null | undefined): string | null {
   return (client && Object.hasOwn(cfg.clients, client) ? cfg.clients[client]!.machine : undefined) ?? null;

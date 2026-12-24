@@ -90,10 +90,10 @@ function sse(text: string) {
 const isA = (system: string) => system.includes('"spiegazione"');
 const offered = (...ids: string[]) => new Map<string, ExplainerSource>(ids.map((id) => [id, { id, kind: 'log', text: `entry ${id}` }]));
 
-test('inputs: sections, all log entries, linked and related notes with caps; _secrets and unknown links are left out', () => {
+test('inputs: sections, all log entries, linked and related notes with caps; _secrets and unknown links are left out', async () => {
   const { cfg } = fixture();
   using db = openDb(cfg.db.path);
-  const input = explainerInputs(cfg, db, 'demo');
+  const input = await explainerInputs(cfg, db, 'demo');
   expect(input.entries.map((entry) => [entry.id, entry.date, entry.time])).toEqual([['L1', '2026-11-18', '09:50'], ['L2', '2026-11-11', '16:53 (Teams clock)'], ['L3', '2026-10-01', '12:00']]);
   expect(input.sections.map((section) => [section.id, section.title])).toEqual([['S1', 'Status'], ['S2', 'Goal']]);
   expect(input.notes.map((note) => [note.id, note.path])).toEqual([['N1', '01_Projects/extra.md'], ['N2', '02_Areas/people.md']]);
@@ -105,12 +105,12 @@ test('inputs: sections, all log entries, linked and related notes with caps; _se
   expect(JSON.stringify(input)).not.toContain('hunter2');
 });
 
-test('inputs: tickets naming the initiative note come before the client\'s newer tickets', () => {
+test('inputs: tickets naming the initiative note come before the client\'s newer tickets', async () => {
   const { cfg } = fixture();
   using db = openDb(cfg.db.path);
   db.prepare("INSERT INTO ticket(title,client,kb_notes,created_at) VALUES ('Plan item','acme','[\"01_Projects/demo.md\"]','2026-10-01T09:00:00Z')").run();
   for (let index = 0; index < 45; index++) db.prepare("INSERT INTO ticket(title,client,created_at) VALUES (?,'acme','2026-11-17T09:00:00Z')").run(`Other ${index}`);
-  const input = explainerInputs(cfg, db, 'demo');
+  const input = await explainerInputs(cfg, db, 'demo');
   expect(input.tickets).toHaveLength(40);
   expect(input.tickets[0]).toMatchObject({ id: 'T1', title: 'Plan item' });
 });
@@ -205,12 +205,12 @@ test('graph rejects reserved or colliding node ids, bad directions, duplicates a
   ]);
 });
 
-test('related note and section caps count UTF-8 bytes', () => {
+test('related note and section caps count UTF-8 bytes', async () => {
   const { cfg } = fixture();
   writeFileSync(join(cfg.vault.path, '01_Projects/extra.md'), 'é'.repeat(40_000));
   writeFileSync(join(cfg.vault.path, '01_Projects/demo.md'), `## Goal\n${'€'.repeat(20_000)}\n## Log\n- 2026-11-18 09:00 - synthetic\n`);
   using db = openDb(cfg.db.path);
-  const input = explainerInputs(cfg, db, 'demo');
+  const input = await explainerInputs(cfg, db, 'demo');
   expect(Buffer.byteLength(input.sections[0]!.text)).toBeLessThanOrEqual(30_000);
   expect(Buffer.byteLength(input.notes[0]!.text)).toBeLessThanOrEqual(60_000);
   expect(input.sections[0]!.text).not.toContain('�');

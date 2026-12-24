@@ -1,6 +1,6 @@
 ---
 created: 2026-12-24
-status: built, design review and triage KB open
+status: built, design review open
 repo: Aptul9/everflow, stacked on feat/bip-lead (3495646)
 ---
 
@@ -13,7 +13,8 @@ Two Everflow instances run today, one per machine, each with its own board. One 
 ## Goals
 
 - One board and one message store.
-- A client's ticket chats, lead chat and prepared calls run on that client's machine and on no other.
+- A client's ticket chats, lead chat, prepared calls and Overview chat run on that client's machine and on no other.
+- Triage and the Overview read a client's notes where they are: each machine has its own knowledge base and none is synced here.
 - A machine that is off delays its own client only.
 - An instance without machines behaves as before.
 
@@ -49,17 +50,27 @@ Two Everflow instances run today, one per machine, each with its own board. One 
 
 **Client separation.** While a client is pinned, a reference shared between customers, such as a ticket key, links nothing across it. Triage may name only the client a message came from, when that is known. Mail of accounts no client claims is left out of a pinned client's search and related messages.
 
+**The knowledge base.** `core/notes.ts` gives the notes of a client: the vault here, or the one on its machine through OpenChamber's file routes (`find-in-files`, `search`, `stat`, `read`, `list`, all GET). Triage still calls its model directly; only the two tools it has, `vault_search` and `vault_read`, are answered from the machine. No chat and no model runs there for it.
+
+- The client is the one the messages came from. With none or several, the vault here is read and no machine is asked.
+- Every path is checked here first: a relative `.md` note, no `_secrets`, no `..`. `stat` then has to give back the same real path, so a link inside the vault leads nowhere.
+- A file request carries its folder in the query and no `x-opencode-directory` header. OpenChamber takes the header first, and `/nodes/<id>/` there would make the search run over the whole disk of the machine.
+- OpenChamber searches line by line and stops at 500 lines, so each word is its own search and the notes holding all of them are kept.
+- Off, or no such folder: triage goes on, and the ticket says `KB not checked`. One failed request ends the lookups of that assessment.
+
+**The Overview chat.** It opens on the machine and writes `ticket list` and `ticket dismiss` in `everflow` blocks. The daemon looks at today's chats every pass, runs the commands of a new reply once and sends the answer, at most 5 in a row without a word from Antonio.
+
 **A machine that is off.** `turn_concurrency` counts per machine. Health is kept per machine (`opencode:<name>`). Titles and waits leave its chats out for a minute after a failed call, and maintenance asks it for one chat at a time. Each request names the machine of its chat: OpenChamber then answers 503 for an absent machine and 404 only for a deleted chat.
 
 ## Limits accepted
 
-- The Overview's client chat stays on the machine Everflow runs on: it reads the notes and runs the commands that live there.
+- A search answer can hold matching lines of `_secrets` notes, since OpenChamber's search cannot leave a folder out. Everflow drops them before anything reads them, but they cross the link.
+- Pairing itself is wider than any of this: the central machine can open a chat, so run commands, on every machine paired with it.
 - A remote chat's files do not open in the board's file panel. They open in OpenChamber.
 - A message from no known client can still be assigned to a pinned client by triage.
 - Separation covers what Everflow hands out. The communication tools of a machine are not limited per client by this change.
 
 ## Left open
 
-- **Triage and the KB.** Triage still searches the vault on Everflow's machine. The options are that copy, a live lookup on the client's machine, or triage on that machine.
 - **Where the central instance runs.** It needs an OpenChamber paired with every client machine. On 2026-12-24 the laptop is paired with oe-vm; oe-vm is paired with none.
 - **Google Chat.** One instance reads one Google Chat account, and the two live instances use different ones.

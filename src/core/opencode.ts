@@ -66,11 +66,13 @@ export function authenticatedFetch(options: AuthOptions): typeof globalThis.fetc
     const folder = request.method === 'POST' && target.pathname === '/api/session'
       ? ((await request.clone().json()) as { location?: { directory?: string } }).location?.directory : target.searchParams.get('directory');
     const node = session ? options.nodeOf?.(decodeURIComponent(session)) ?? null : remoteNode(folder ?? '');
+    // The header beats the query: on a file request it would widen the folder in the query to that machine's whole disk
+    const named = node !== null && !target.pathname.startsWith('/api/fs/');
     for (let attempt = 0; attempt < 2; attempt++) {
       const headers = new Headers(request.headers);
       headers.delete('cookie');
       headers.delete('authorization');
-      if (node) headers.set('x-opencode-directory', `/nodes/${node}/`);
+      if (named) headers.set('x-opencode-directory', `/nodes/${node}/`);
       if (options.openchamber) headers.set('cookie', cookie);
       else if (options.password) headers.set('authorization', `Basic ${Buffer.from(`opencode:${options.password}`).toString('base64')}`);
       const response = await fetch(request.clone(), { headers, redirect: 'error', signal });
@@ -103,6 +105,9 @@ export interface TransportOptions {
   readSettings?: (path: string) => unknown;
   nodeOf?: (session: string) => string | null;
 }
+
+// The reads of files Everflow asks OpenChamber for. path is relative to the folder of the request, which OpenChamber stays inside
+export type FileQuery = { route: 'find-in-files' | 'search'; query: string; limit: number } | { route: 'stat' | 'read' | 'list'; path: string };
 
 export interface TurnDetail {
   state: 'absent' | 'waiting' | 'running' | 'terminal';
@@ -296,6 +301,9 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     return ((await response.json()) as { pending?: Pending }).pending ?? {};
   };
   return {
+    file: (folder: string, query: FileQuery, signal?: AbortSignal): Promise<Response> =>
+      fetcher(`${base}/api/fs/${query.route}?${new URLSearchParams({ directory: folder,
+        ...('path' in query ? { path: `${folder}/${query.path}` } : { query: query.query, limit: String(query.limit), respectGitignore: 'false' }) })}`, request(signal)),
     // choice: the page's model/effort for new chats; without it the config model and the model's default effort
     // directory: the client's project folder, default [opencode] directory
     async create(title: string, store: string, ticket: number, signal?: AbortSignal, choice?: { model: string; effort: string | null },
@@ -392,12 +400,21 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
 
 export type Peer = ReturnType<typeof connect>;
 
+// The machine id a chat of this database is on, null for this machine
+export function sessionNode(cfg: Config, db: DatabaseSync, session: string): string | null {
+  const row = db.prepare('SELECT machine FROM ticket WHERE session_id=?1 UNION ALL SELECT machine FROM lead_session WHERE session_id=?1').get(session);
+  if (!row) {
+    // An Overview chat, today's or the one it replaced
+    const chat = db.prepare(`SELECT json_extract(value,'$.session_id')=?1 AS current,json_extract(value,'$.directory') AS directory,json_extract(value,'$.previous_directory') AS previous
+      FROM setting WHERE key GLOB 'overview.chat:*' AND json_valid(value) AND ?1 IN (json_extract(value,'$.session_id'),json_extract(value,'$.previous'))`).get(session);
+    if (chat) return remoteNode(String((chat.current ? chat.directory : chat.previous) ?? ''));
+  }
+  const machine = row ? row.machine as string | null : clientMachine(cfg, db.prepare('SELECT client FROM call_prep WHERE session_id=?').get(session)?.client as string | null | undefined);
+  return (machine ? cfg.machines[machine]?.node : undefined) ?? null;
+}
+
 /** connect for the chats this database knows, each addressed on the machine it was opened on. */
 export function connectFor(cfg: Config, db: DatabaseSync, options: TransportOptions = {}): Peer {
   if (!Object.keys(cfg.machines).length) return connect(cfg, options);
-  return connect(cfg, { ...options, nodeOf: (session) => {
-    const row = db.prepare('SELECT machine FROM ticket WHERE session_id=?1 UNION ALL SELECT machine FROM lead_session WHERE session_id=?1').get(session);
-    const machine = row ? row.machine as string | null : clientMachine(cfg, db.prepare('SELECT client FROM call_prep WHERE session_id=?').get(session)?.client as string | null | undefined);
-    return (machine ? cfg.machines[machine]?.node : undefined) ?? null;
-  } });
+  return connect(cfg, { ...options, nodeOf: (session) => sessionNode(cfg, db, session) });
 }

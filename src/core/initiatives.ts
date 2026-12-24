@@ -1,17 +1,18 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { Config } from './config.ts';
 import { initiativeClients, localTime, readSetting as read, shiftDay, stored, workingDays, writeSetting as write } from './initiative-state.ts';
 import type { Stored } from './initiative-state.ts';
 import { routeSchema, triageProviders } from './kb-agent.ts';
+import { inTurns, NotesAway, notesOf } from './notes.ts';
+import type { Notes } from './notes.ts';
+import type { Peer } from './opencode.ts';
 import { modelChoice, triageRoute } from './settings.ts';
 import { becomeWait, createTicket, refreshClose, refreshRetitle, waitAnswered } from './tickets.ts';
 import type { WhySource } from './tickets.ts';
 import { utc } from './time.ts';
-import { vaultNote } from './vault.ts';
 import type { InitiativeLine, InitiativePush, InitiativeSource, InitiativeStep, InitiativeSummary } from '../lib/web-types.ts';
 
 export { localTime, markSeen, readInitiatives, requestRefresh, workingDays } from './initiative-state.ts';
@@ -112,7 +113,7 @@ Return one JSON object only, no fences or prose:
 English. Keep names, files, versions and ticket keys exactly as written. No Markdown except \`code\` for files and versions.`;
 
 type Fetch = typeof fetch;
-export interface RefreshOptions { fetch?: Fetch; providers?: Readonly<Record<string, unknown>>; now?: () => number; signal?: AbortSignal; clients?: readonly string[] }
+export interface RefreshOptions { fetch?: Fetch; providers?: Readonly<Record<string, unknown>>; now?: () => number; signal?: AbortSignal; clients?: readonly string[]; notesPeer?: () => Peer }
 type Message = { role: 'user' | 'assistant'; content: string };
 const reply = z.looseObject({ content: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })) });
 
@@ -167,10 +168,11 @@ export async function summarize(cfg: Config, db: DatabaseSync, id: string, optio
   const initiative = cfg.initiatives[id];
   if (!initiative) throw new Error(`Unknown initiative ${id}`);
   const today = localTime((options.now ?? Date.now)(), cfg.overview.timezone).day;
-  const text = vaultNote(cfg.vault.path, initiative.note).text;
+  const kb = notesOf(cfg, initiative.client, options.notesPeer);
+  const text = (await kb.whole(initiative.note, options.signal)).text;
   const context = noteContext(text, today, cfg.overview.window_days);
   const sections = noteSectionList(text);
-  const related = relatedNotes(cfg, id);
+  const related = await relatedNotes(cfg, id, kb, options.signal);
   const tickets = ticketsOf(db, initiative.client, shiftDay(today, -cfg.overview.window_days), initiative.note);
   // Sections and related notes carry no date: they sort first among a line's sources
   const offered = new Map<string, InitiativeSource>([
@@ -271,26 +273,26 @@ export function noteSectionList(text: string): { id: string; title: string; text
 }
 
 // Notes the initiative names besides its own: related paths, then the newest notes matching recent, each keeping its
-// end, with the id a line cites (R1, R2, ...). A missing or unreadable note is skipped
-export function relatedNotes(cfg: Config, id: string): { id: string; path: string; text: string }[] {
+// end, with the id a line cites (R1, R2, ...). A missing or unreadable note is skipped; a machine out of reach is an error
+export async function relatedNotes(cfg: Config, id: string, notesFrom?: Notes, signal?: AbortSignal): Promise<{ id: string; path: string; text: string }[]> {
   const initiative = cfg.initiatives[id];
   if (!initiative) throw new Error(`Unknown initiative ${id}`);
+  const kb = notesFrom ?? notesOf(cfg, initiative.client);
   const paths = [...(initiative.related ?? [])];
   if (initiative.recent) {
     const { glob, count } = initiative.recent;
     const folder = glob.slice(0, glob.lastIndexOf('/') + 1);
     const pattern = new RegExp(`^${glob.slice(folder.length).split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`, 'i');
-    let names: string[] = [];
-    try { names = readdirSync(join(cfg.vault.path, folder)).filter((name) => pattern.test(name)); } catch { /* no folder, no recent notes */ }
-    const mtime = (name: string) => { try { return statSync(join(cfg.vault.path, folder, name)).mtimeMs; } catch { return 0; } };
-    names.sort((a, b) => b.localeCompare(a) || mtime(b) - mtime(a));
-    paths.push(...names.map((name) => `${folder}${name}`).filter((path) => !paths.includes(path)).slice(0, count));
+    paths.push(...(await kb.newest(folder, pattern, signal)).map((name) => `${folder}${name}`).filter((path) => !paths.includes(path)).slice(0, count));
   }
   const notes: { id: string; path: string; text: string }[] = [];
   let total = 0;
-  for (const path of paths) {
-    let text: string;
-    try { text = vaultNote(cfg.vault.path, path).text.trim().slice(-RELATED_CHARS); } catch { continue; }
+  const texts = await inTurns(paths, async (path) => {
+    try { return (await kb.whole(path, signal)).text.trim().slice(-RELATED_CHARS); }
+    catch (error) { if (error instanceof NotesAway || signal?.aborted) throw error; return ''; }
+  });
+  for (const [index, path] of paths.entries()) {
+    const text = texts[index]!;
     if (!text || total + text.length > RELATED_TOTAL) continue;
     notes.push({ id: `R${notes.length + 1}`, path, text });
     total += text.length;
@@ -307,7 +309,7 @@ export async function proposeTickets(cfg: Config, db: DatabaseSync, id: string, 
   const initiative = cfg.initiatives[id];
   if (!initiative) throw new Error(`Unknown initiative ${id}`);
   const today = localTime((options.now ?? Date.now)(), cfg.overview.timezone).day;
-  const text = vaultNote(cfg.vault.path, initiative.note).text;
+  const text = (await notesOf(cfg, initiative.client, options.notesPeer).whole(initiative.note, options.signal)).text;
   const rows = db.prepare('SELECT id,title,lifecycle,report,report_line,report_at,session_id,dismissed_by FROM ticket WHERE initiative=? AND merged_into IS NULL ORDER BY id').all(id);
   const waiting = (row: (typeof rows)[number]) => row.lifecycle === 'active' && row.report === 'waiting_them';
   // A ticket the refresh closed carries its reason, so the same work is not proposed again
@@ -408,10 +410,11 @@ export async function reconcileTickets(cfg: Config, db: DatabaseSync, id: string
     AND NOT EXISTS(SELECT 1 FROM job j WHERE j.ticket=t.id AND j.kind IN ('start_chat','forward') AND j.state IN ('queued','running','parked')) ORDER BY id`).all(id);
   if (!rows.length) return result;
   const today = localTime((options.now ?? Date.now)(), cfg.overview.timezone).day;
-  const text = vaultNote(cfg.vault.path, initiative.note).text;
+  const kb = notesOf(cfg, initiative.client, options.notesPeer);
+  const text = (await kb.whole(initiative.note, options.signal)).text;
   const context = noteContext(text, today, cfg.overview.window_days);
   const sections = noteSectionList(text);
-  const related = relatedNotes(cfg, id);
+  const related = await relatedNotes(cfg, id, kb, options.signal);
   const entries = new Map(context.entries.map((entry) => [entry.id, entry]));
   const label = new Map<string, string>([...context.entries.map((entry) => [entry.id, `${entry.date}${entry.time ? ` ${entry.time}` : ''}`] as const),
     ...sections.map((section) => [section.id, section.title] as const), ...related.map((note) => [note.id, basename(note.path, '.md')] as const)]);
