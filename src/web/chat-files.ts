@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { remoteNode } from '../core/policy.ts';
 import type { ChatFile, ChatFileKind } from '../lib/web-types.ts';
 
 // The files a ticket chat produced, read from disk for the page's viewer beside the chat: the daemon runs on the same
@@ -190,6 +191,8 @@ export class ChatFiles {
     if (!seen) {
       const found = record(record(record(await this.chat.get(`/api/session/${encodeURIComponent(session)}`))?.data)?.location)?.directory;
       if (typeof found !== 'string' || !found) throw failure(502, 'chat.unavailable', `OpenChamber gave no folder for session ${session}`);
+      // The same path on this disk would be another file
+      if (remoteNode(found)) throw failure(409, 'file.remote', 'This chat runs on another machine: open its files in OpenChamber');
       seen = { directory: found, items: new Map() };
       this.sessions.set(session, seen);
       if (this.sessions.size > MAX_SESSIONS) this.sessions.delete(this.sessions.keys().next().value!);

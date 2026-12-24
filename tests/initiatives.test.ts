@@ -72,19 +72,19 @@ test('a long status keeps its newest end, other long sections their start', () =
   expect(sections[1]!.text.startsWith('FIRST')).toBe(true);
 });
 
-test('related notes come first, then the newest recent matches; missing files are skipped and a long note keeps its end', () => {
+test('related notes come first, then the newest recent matches; missing files are skipped and a long note keeps its end', async () => {
   const { cfg } = fixture();
   const dir = join(cfg.vault.path, '02_Areas');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'a.md'), `START${'a'.repeat(15_000)}END`);
   for (const day of ['25', '26', '27']) writeFileSync(join(dir, `m-2026-11-${day}.md`), `meeting ${day}`);
   cfg.initiatives.demo = { ...cfg.initiatives.demo!, related: ['02_Areas/a.md', '02_Areas/missing.md'], recent: { glob: '02_Areas/m-*.md', count: 2 } };
-  const notes = relatedNotes(cfg, 'demo');
+  const notes = await relatedNotes(cfg, 'demo');
   expect(notes.map((note) => [note.id, note.path])).toEqual([['R1', '02_Areas/a.md'], ['R2', '02_Areas/m-2026-11-27.md'], ['R3', '02_Areas/m-2026-11-26.md']]);
   expect(notes[0]!.text).toHaveLength(12_000);
   expect(notes[0]!.text.endsWith('END')).toBe(true);
   cfg.initiatives.demo = { ...cfg.initiatives.demo!, related: [], recent: { glob: '02_Areas/none-*.md', count: 3 } };
-  expect(relatedNotes(cfg, 'demo')).toEqual([]);
+  expect(await relatedNotes(cfg, 'demo')).toEqual([]);
 });
 
 test('working days skip weekends and Rome local time decides the day', () => {

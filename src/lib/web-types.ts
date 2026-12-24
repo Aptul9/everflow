@@ -58,6 +58,8 @@ export interface TicketCard {
   restorable: boolean;
   // Tickets of an initiative the latest Overview run created (new) or changed (updated); null elsewhere and on the board
   fresh: 'new' | 'updated' | null;
+  // The other machine its chat runs on
+  machine?: string;
   // Client with a lead: a job of its own, a request only Antonio can carry out, or messages the lead did not place in time
   lead?: 'job' | 'you' | 'unrouted' | null;
   // Quotes messages another job keeps: the lead has them already, so Give to lead is not offered

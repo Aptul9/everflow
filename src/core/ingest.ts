@@ -5,7 +5,7 @@ import { transaction } from './db.ts';
 import { enqueue, healthOk } from './jobs.ts';
 import { leadClient, noteForwards, returnToLead, syncLeads } from './lead.ts';
 import { syncNow } from './retitle.ts';
-import { assessmentPayload, attachBatch, batchPaused, messageVersions, pausedInputs, route } from './tickets.ts';
+import { assessmentPayload, attachBatch, batchPaused, messageVersions, pausedInputs, route, syncMachines } from './tickets.ts';
 import { utc } from './time.ts';
 
 export class IngestError extends TypeError {
@@ -237,6 +237,7 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
     const now = utc(at);
     const scheduled = new Set<number>();
     syncLeads(db, cfg);
+    syncMachines(db, cfg);
     for (const conversation of db.prepare('SELECT DISTINCT c.id,c.source FROM conversation c JOIN message m ON m.conversation=c.id WHERE m.batch IS NULL ORDER BY c.id').all()) {
       const pending = db.prepare("SELECT id,sent_at,sender_is_me,json_extract(ref,'$.mentions_me') AS mention,json_extract(ref,'$.replies_to_me') AS reply FROM message WHERE conversation=? AND batch IS NULL ORDER BY id").all(conversation.id!);
       const last = pending.map((message) => utc(String(message.sent_at))).sort().at(-1)!;

@@ -209,59 +209,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   } else {
     if (!fs.existsSync(cfg.db.path)) throw Object.assign(new Error('instance.unavailable'), { code: 'instance.unavailable' });
     const { DatabaseSync } = await import('node:sqlite');
-    const write = !['ticket show', 'ticket list', 'messages search', 'job list', 'lead jobs'].includes(command.name);
+    const { READS, runCommand } = await import('./core/commands.ts');
+    const write = !READS.includes(command.name);
     using db = new DatabaseSync(cfg.db.path, { readOnly: !write, timeout: 30000 });
     if (db.prepare('PRAGMA user_version').get()!.user_version !== 2) throw Object.assign(new Error('instance.schema'), { code: 'instance.schema' });
     const { transaction } = await import('./core/db.ts');
-    const tickets = await import('./core/tickets.ts');
-    const jobs = await import('./core/jobs.ts');
-    const related = await import('./core/related.ts');
-    const leads = await import('./core/lead.ts');
-    const leadOperation = () => {
-      const [one, two] = command.args;
-      const { client = '', messages = [], title = '', summary = '', ask = '', note, related, move, ticket, urgent, reason = '', kind, text = '' } = command.lead!;
-      if (command.name !== 'lead tell' && !cfg.clients[client]?.lead) throw new tickets.TicketError('ticket.invalid-input', `Client ${client} has no lead`);
-      switch (command.name) {
-        case 'lead jobs': return { client, jobs: leads.leadJobs(db, cfg, client) };
-        case 'lead assign': return { job: leads.assignMessages(db, cfg, client, messages, one!, { ...(note === undefined ? {} : { note }), ...(urgent ? { urgent } : {}) }), messages };
-        case 'lead open': return { job: leads.openJob(db, cfg, client, messages, { title, summary, ask, ...(note === undefined ? {} : { note }), ...(related === undefined ? {} : { related }), ...(move ? { move } : {}) }), messages };
-        case 'lead you': return { ticket: leads.personalTicket(db, client, messages, { title, summary, ...(ticket === undefined ? {} : { ticket }) }), messages };
-        case 'lead skip': leads.skipMessages(db, client, messages, reason); return { skipped: messages };
-        case 'lead move': return { job: leads.moveMessages(db, cfg, client, messages, one!), messages };
-        case 'lead note': return { job: leads.noteJob(db, client, one!, text) };
-        case 'lead join': return { job: leads.joinJobs(db, cfg, client, one!, two!) };
-        default: return { update: leads.tellLead(db, cfg, one!, kind!, text) };
-      }
-    };
-    const operation = () => {
-      const [one, two] = command.args;
-      if (command.lead) {
-        try { return leadOperation(); } catch (error) { throw error instanceof tickets.TicketError ? Object.assign(error, { told: true }) : error; }
-      }
-      switch (command.name) {
-        case 'ticket show': return tickets.detail(db, one!);
-        case 'ticket create': return { ticket: tickets.createTicket(db, cfg, command.ticket!) };
-        case 'ticket list': return { client: command.scope!.client, tickets: tickets.ticketList(db, cfg, command.scope!.client, command.scope!.initiative) };
-        case 'ticket dismiss': return { tickets: tickets.dismissFromChat(db, command.scope!.client, command.args, command.reason!) };
-        case 'ticket merge': return { ticket: tickets.merge(db, one!, two!) };
-        case 'ticket relink': return { ticket: tickets.relink(db, one!, two!) };
-        case 'ticket close': {
-          const owner = tickets.detail(db, one!).ticket;
-          // A job that started by itself waits as Ready to close until Antonio wrote in its chat
-          if (owner.lifecycle === 'active' && owner.session_id && leads.selfStarted(db, owner) && !owner.owner_wrote_at) throw Object.assign(new tickets.TicketError('ticket.conflict', 'This job started by itself: end with STATUS: done and Antonio closes it'), { told: true });
-          const ticket = tickets.close(db, one!, command.reason ?? '');
-          return { ticket, lifecycle: db.prepare('SELECT lifecycle FROM ticket WHERE id=?').get(ticket)!.lifecycle };
-        }
-        case 'messages search': return related.searchMessages(db, cfg, command.search!);
-        case 'job list': return db.prepare('SELECT * FROM job ORDER BY id').all();
-        case 'job retry': case 'job park': {
-          if (!db.prepare('SELECT 1 FROM job WHERE id=?').get(one!)) throw Object.assign(new Error('job.not-found'), { code: 'job.not-found' });
-          if (command.name === 'job retry') jobs.retry(db, one!, { queued: true }); else jobs.park(db, one!, command.reason ?? 'Parked manually');
-          return { job: one! };
-        }
-      }
-      throw new CliError('cli.arguments');
-    };
+    const operation = () => runCommand(db, cfg, command);
     // Replay owns its message/cursor/receipt transaction, including the --all rollback boundary.
     if (command.name === 'quarantine replay') result = (await import('./core/runtime.ts')).replayQuarantine(db, command.all ? 'all' : command.args[0]!);
     else if (write) result = transaction(db, operation);

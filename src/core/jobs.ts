@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Config } from './config.ts';
+import { clientMachine } from './policy.ts';
 import { openDb, transaction } from './db.ts';
 import { utc } from './time.ts';
 import type { ErrorClass, JobKind, JobState } from './types.ts';
@@ -143,10 +144,19 @@ export function hasPendingInput(db: DatabaseSync, ticket: number, except = -1, r
   return db.prepare(`SELECT 1 WHERE ${pendingInputSql('$ticket', '$except', reading ? '1' : '0')}`).get({ ticket, except }) !== undefined;
 }
 
+// Where a ticket's chat runs, '' for this machine: where it was opened, before that its client's machine. ?1: machinesOf
+const placeOf = (ticket: string) => `CASE WHEN ${ticket}.session_id IS NOT NULL THEN COALESCE(${ticket}.machine,'') ELSE COALESCE((SELECT value FROM json_each(?1) WHERE key=${ticket}.client),'') END`;
+const machinesOf = (cfg?: Pick<Config, 'clients'>) => JSON.stringify(Object.fromEntries(Object.keys(cfg?.clients ?? {}).flatMap((client) => {
+  const machine = clientMachine(cfg!, client);
+  return machine ? [[client, machine]] : [];
+})));
+
 // After a restart, unfinished input holds new input back until it is reconciled. Not a recovery waiting out its rate limit, nor
 // the input of a ticket put aside: neither moves on its own soon, and other tickets do not wait for it
-export function holdsInput(db: DatabaseSync, id: number, at?: string): boolean {
-  return !db.prepare(`SELECT 1 FROM job j JOIN turn t ON t.id=j.turn_id WHERE j.id=? AND j.state='queued' AND j.next_at>? AND t.kind='recovery' AND t.state='prepared'`).get(id, utc(at))
+export function holdsInput(db: DatabaseSync, id: number, at?: string, cfg?: Pick<Config, 'clients'>): boolean {
+  // Another machine may stay off for days: its chats have their own slots and never hold the rest
+  return !db.prepare(`SELECT 1 FROM job j JOIN ticket t ON t.id=j.ticket WHERE j.id=?2 AND ${placeOf('t')}<>''`).get(machinesOf(cfg), id)
+    && !db.prepare(`SELECT 1 FROM job j JOIN turn t ON t.id=j.turn_id WHERE j.id=? AND j.state='queued' AND j.next_at>? AND t.kind='recovery' AND t.state='prepared'`).get(id, utc(at))
     && !db.prepare("SELECT 1 FROM job j JOIN ticket t ON t.id=j.ticket WHERE j.id=? AND j.state='queued' AND j.kind IN ('start_chat','forward') AND t.later_at IS NOT NULL").get(id)
     // Put aside and resumed since: it gave its slot back and nothing of it was sent, so it is new input itself
     && !db.prepare("SELECT 1 FROM job WHERE id=? AND state='queued' AND kind IN ('start_chat','forward') AND turn_id IS NULL AND reserved_at IS NULL").get(id);
@@ -169,23 +179,24 @@ export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string,
     const triage = Number(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='triage' AND state='running'").get()!.n);
     // Each sync or archive reads a chat history from OpenCode on the page's own thread: uncapped, they starved both
     const maintenance = Number(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind IN ('sync','archive','purge') AND state='running'").get()!.n);
-    const slots = reservations(db);
+    const full = JSON.stringify([...reservations(db, cfg)].filter(([, held]) => held >= cfg.jobs.turn_concurrency).map(([place]) => place));
     const row = db.prepare(`WITH ordered AS (
       SELECT job.*,COALESCE(json_extract(payload,'$.chain_job'),id) AS fifo FROM job)
-      SELECT j.id FROM ordered j WHERE j.state='queued' AND j.next_at<=?
+      SELECT j.id FROM ordered j WHERE j.state='queued' AND j.next_at<=?2
       AND NOT EXISTS (SELECT 1 FROM ordered earlier WHERE earlier.ticket=j.ticket
         AND (earlier.fifo<j.fifo OR earlier.fifo=j.fifo AND earlier.id<j.id)
         AND earlier.state IN ('queued','running','parked')
         AND NOT (j.kind='sync' AND ${parkedCollector('earlier')})
         ${options.runtime ? "AND (earlier.kind NOT IN ('sync','archive','purge') OR earlier.state='running')" : ''})
-      AND (j.kind<>'triage' OR ?<?)
+      AND (j.kind<>'triage' OR ?3<?4)
       AND (j.kind NOT IN ('start_chat','forward') OR NOT EXISTS (SELECT 1 FROM ticket aside WHERE aside.id=j.ticket AND aside.later_at IS NOT NULL))
-      AND (j.kind NOT IN ('start_chat','forward') OR j.reserved_at IS NOT NULL OR j.turn_id IS NOT NULL OR ?<? OR json_extract(j.payload,'$.force')=1)
-      AND (j.kind NOT IN ('sync','archive','purge') OR ?<?)
-      ${options.runtime ? `AND (j.kind<>'triage' OR ?=1)
-        AND (j.kind NOT IN ('start_chat','forward') OR j.turn_id IS NOT NULL OR j.reserved_at IS NOT NULL OR ?=1 OR json_extract(j.payload,'$.force')=1 AND ?=1)
+      AND (j.kind NOT IN ('start_chat','forward') OR j.reserved_at IS NOT NULL OR j.turn_id IS NOT NULL OR json_extract(j.payload,'$.force')=1
+        OR COALESCE((SELECT ${placeOf('k')} FROM ticket k WHERE k.id=j.ticket),'') NOT IN (SELECT value FROM json_each(?5)))
+      AND (j.kind NOT IN ('sync','archive','purge') OR ?6<?7)
+      ${options.runtime ? `AND (j.kind<>'triage' OR ?8=1)
+        AND (j.kind NOT IN ('start_chat','forward') OR j.turn_id IS NOT NULL OR j.reserved_at IS NOT NULL OR ?9=1 OR json_extract(j.payload,'$.force')=1 AND ?10=1)
         AND (j.kind NOT IN ('sync','archive','purge') OR j.ticket IS NULL OR NOT ${pendingInputSql('j.ticket', 'j.id', "j.kind='sync'")})` : ''}
-      ORDER BY j.fifo,j.id LIMIT 1`).get(now, triage, cfg.jobs.triage_concurrency, slots, cfg.jobs.turn_concurrency, maintenance, cfg.jobs.maintenance_concurrency,
+      ORDER BY j.fifo,j.id LIMIT 1`).get(machinesOf(cfg), now, triage, cfg.jobs.triage_concurrency, full, maintenance, cfg.jobs.maintenance_concurrency,
         ...(options.runtime ? [Number(cfg.tickets.enabled), Number(cfg.tickets.enabled && cfg.chats.enabled && options.inputReady !== false),
           Number(cfg.tickets.enabled && cfg.chats.enabled)] : []));
     if (!row) return null;
@@ -432,13 +443,14 @@ export function fail(db: DatabaseSync, cfg: Config, job: Job, error: unknown, op
   });
 }
 
-function reservations(db: DatabaseSync): number {
+// The chat slots taken on each machine: turn_concurrency counts per machine, so a slow or absent one takes none from the others
+function reservations(db: DatabaseSync, cfg: Pick<Config, 'clients'>): Map<string, number> {
   // An admitted turn whose collector saw it asking Antonio a question holds no slot: it can wait on him for hours
-  return Number(db.prepare(`SELECT
-    (SELECT COUNT(*) FROM job WHERE reserved_at IS NOT NULL AND turn_id IS NULL) +
-    (SELECT COUNT(*) FROM turn t WHERE t.state IN ('admitted','running') AND NOT EXISTS (SELECT 1 FROM job c WHERE c.kind='collect'
+  return new Map(db.prepare(`SELECT place,COUNT(*) AS n FROM (
+    SELECT ${placeOf('k')} AS place FROM job j LEFT JOIN ticket k ON k.id=j.ticket WHERE j.reserved_at IS NOT NULL AND j.turn_id IS NULL
+    UNION ALL SELECT ${placeOf('k')} FROM turn t LEFT JOIN ticket k ON k.id=t.ticket WHERE t.state IN ('admitted','running') AND NOT EXISTS (SELECT 1 FROM job c WHERE c.kind='collect'
       AND c.ticket=t.ticket AND json_extract(c.payload,'$.turn')=t.id AND json_extract(c.payload,'$.asking')=1)
-      OR t.state='prepared' AND t.reserved_at IS NOT NULL) AS n`).get()!.n);
+      OR t.state='prepared' AND t.reserved_at IS NOT NULL) GROUP BY place`).all(machinesOf(cfg)).map((row) => [String(row.place), Number(row.n)]));
 }
 
 export function reserveTurn(db: DatabaseSync, cfg: Config, job: Job, turnId: number, at?: string): boolean {
@@ -455,7 +467,8 @@ export function reserveTurn(db: DatabaseSync, cfg: Config, job: Job, turnId: num
     if (turn.state === 'done' || turn.state === 'cancelled') throw new Error('Cannot reserve a terminal turn');
     if (db.prepare('SELECT id FROM job WHERE turn_id=?').get(turnId)) throw new Error('Turn is already bound to another job');
     const held = current.reserved_at !== null || turn.reserved_at !== null || turn.state === 'admitted' || turn.state === 'running';
-    if (!held && reservations(db) >= cfg.jobs.turn_concurrency) return false;
+    const place = String(db.prepare(`SELECT ${placeOf('k')} AS place FROM ticket k WHERE k.id=?2`).get(machinesOf(cfg), Number(turn.ticket))!.place);
+    if (!held && (reservations(db, cfg).get(place) ?? 0) >= cfg.jobs.turn_concurrency) return false;
     db.prepare('UPDATE turn SET reserved_at=COALESCE(reserved_at,?) WHERE id=?').run(now, turnId);
     db.prepare(`UPDATE job SET turn_id=?,reserved_at=COALESCE(reserved_at,?),updated_at=? WHERE ${fence}`)
       .run(turnId, now, now, job.id, job.lease_token, job.run_id, now);

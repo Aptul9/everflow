@@ -25,13 +25,41 @@ export function sourceEnabled(cfg: object, source: string): boolean {
   return (cfg as { sources?: Record<string, { enabled?: unknown } | undefined> }).sources?.[source]?.enabled === true;
 }
 
+// A folder on another OpenChamber machine, as the local OpenChamber names it: /nodes/<machine id>/<path there>
+export function remoteNode(directory: string): string | null {
+  return /^\/nodes\/([0-9a-f]{12})(?:\/|$)/.exec(directory)?.[1] ?? null;
+}
+
+export function remoteDirectory(node: string, path: string): string {
+  const there = path.replaceAll('\\', '/').replace(/\/+$/, '');
+  return `/nodes/${node}${there.startsWith('/') || !there ? '' : '/'}${there}`;
+}
+
+// An absolute path on another machine, POSIX or Windows, with no way up
+export function absoluteThere(path: string | undefined): boolean {
+  const there = path?.replaceAll('\\', '/');
+  return !!there && /^(?:\/|[A-Za-z]:\/)/.test(there) && !there.split('/').some((part) => part === '..' || part === '.');
+}
+
+// The machine a client's chats run on ([clients.<name>] machine); null is the one Everflow runs on
+export function clientMachine(cfg: Pick<Config, 'clients'>, client: string | null | undefined): string | null {
+  return (client && Object.hasOwn(cfg.clients, client) ? cfg.clients[client]!.machine : undefined) ?? null;
+}
+
+// A chat stays on the machine it was opened on; a ticket without one opens it on its client's
+export function ticketMachine(cfg: Pick<Config, 'clients'>, ticket: { client: string | null; session_id: string | null; machine?: string | null }): string | null {
+  return ticket.session_id ? ticket.machine ?? null : clientMachine(cfg, ticket.client);
+}
+
 // A ticket chat opens in its client's project folder; no client or no folder, in [opencode] directory
 export function chatDirectory(cfg: Pick<Config, 'clients' | 'opencode'>, client: string | null): string {
   return (client ? cfg.clients[client]?.directory : undefined) ?? cfg.opencode.directory;
 }
 
-export function chatDirectories(cfg: Pick<Config, 'clients' | 'opencode'>): string[] {
-  return [...new Set([cfg.opencode.directory, ...Object.values(cfg.clients).flatMap((client) => client.directory ?? [])])];
+// The chat folders on the machine of this client: another machine may be off and must not hold this one's tickets
+export function chatDirectories(cfg: Pick<Config, 'clients' | 'opencode'>, client: string | null = null): string[] {
+  const node = remoteNode(chatDirectory(cfg, client));
+  return [...new Set([cfg.opencode.directory, ...Object.values(cfg.clients).flatMap((entry) => entry.directory ?? [])])].filter((directory) => remoteNode(directory) === node);
 }
 
 export function clientsFor(cfg: Pick<Config, 'clients'>, account: string, addresses: readonly string[]): string[] {

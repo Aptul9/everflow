@@ -4,9 +4,10 @@ import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { complete, defer, fail, owns } from './jobs.ts';
 import type { Job } from './jobs.ts';
-import { assessWith, clientRoles, InvalidDecision, ObsoleteAssessment, parseObject } from './kb-agent.ts';
+import { assessWith, clientRoles, InvalidDecision, ObsoleteAssessment, parseObject, vaultGuide } from './kb-agent.ts';
 import type { AssessmentInput, AssessmentOptions } from './kb-agent.ts';
 import { makePersonal, queueForLead, shareMessages } from './lead.ts';
+import { notesOf } from './notes.ts';
 import { attachBatch, batchMessages, conversationHistory, messageVersions, TicketError } from './tickets.ts';
 import { utc } from './time.ts';
 
@@ -39,9 +40,8 @@ When unsure whether the messages matter, set work true. A low confidence sends t
 personal.title says who and what in a few words; personal.summary is at most two short sentences: who wants what, by when. reason holds the evidence, short.
 ${JSON.stringify(z.toJSONSchema(leadDecisionSchema))}`;
 
-function prompt(cfg: Config, client: string): string {
-  const guide = cfg.vault.guide?.trim();
-  return [system, ...(guide ? [`Vault layout, from Antonio's configuration (trusted): ${guide}`] : []), ...clientRoles(cfg, client)].join('\n');
+function prompt(cfg: Config, client: string, machine: string | null): string {
+  return [system, ...vaultGuide(cfg, machine), ...clientRoles(cfg, client)].join('\n');
 }
 
 export function parseLeadDecision(raw: string, personal: readonly { id: number }[]): LeadDecision & { raw: string } {
@@ -108,7 +108,8 @@ export async function handleLeadTriage(cfg: Config, db: DatabaseSync, job: Job, 
   try {
     const first = offer();
     if (!first) { complete(db, job, () => {}); return; }
-    const decision = await assessWith(cfg, first, { system: prompt(cfg, client), parse: (raw) => parseLeadDecision(raw, personal) }, options.signal,
+    const notes = notesOf(cfg, client, options.notesPeer);
+    const decision = await assessWith(cfg, first, { notes, system: prompt(cfg, client, notes.machine), parse: (raw) => parseLeadDecision(raw, personal) }, options.signal,
       { ...options, db, offer, owned: () => owns(db, job, utc()) });
     complete(db, job, () => { if (unchanged()) applyLeadDecision(db, cfg, client, batch, decision, now()); });
   } catch (error) {

@@ -1,5 +1,4 @@
-import { readdirSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { Config } from './config.ts';
@@ -8,10 +7,10 @@ import type { GuideExplanation, GuideStatus, LintContext, LintResult } from './g
 import { dismissedItems, flaggedItems, localTime, readSetting as read, storedExplainer, writeSetting as write } from './initiative-state.ts';
 import type { StoredExplainer } from './initiative-state.ts';
 import { routeSchema, triageProviders } from './kb-agent.ts';
-import { safeComponent } from './policy.ts';
+import { NotesAway, notesOf } from './notes.ts';
+import type { Peer } from './opencode.ts';
 import { modelChoice, triageRoute } from './settings.ts';
 import { utc } from './time.ts';
-import { vaultNote } from './vault.ts';
 import { EXPLAINER_ICONS } from '../lib/web-types.ts';
 import type { Explainer, ExplainerDiagram, ExplainerIcon, ExplainerSource } from '../lib/web-types.ts';
 
@@ -59,27 +58,6 @@ export function noteParts(text: string): { entries: Omit<ExplainerEntry, 'id'>[]
     .map((section) => ({ title: section.title, text: bytePrefix(section.lines.join('\n').trim(), SECTION_BYTES) })).filter((section) => section.text) };
 }
 
-// Notes of the two knowledge folders by lower-case file name; _secrets and links are never entered
-function noteIndex(root: string): Map<string, string> {
-  const found = new Map<string, string>();
-  let seen = 0;
-  const walk = (folder: string, depth: number) => {
-    if (depth > 8) return;
-    let listed;
-    try { listed = readdirSync(join(root, folder), { withFileTypes: true }); } catch { return; }
-    listed.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-    for (const entry of listed) {
-      if (++seen > 8_192) return;
-      if (!safeComponent(entry.name) || entry.isSymbolicLink()) continue;
-      const path = `${folder}/${entry.name}`;
-      if (entry.isDirectory()) walk(path, depth + 1);
-      else if (entry.isFile() && /\.md$/i.test(entry.name) && !found.has(entry.name.slice(0, -3).toLowerCase())) found.set(entry.name.slice(0, -3).toLowerCase(), path);
-    }
-  };
-  for (const top of ['01_Projects', '02_Areas']) walk(top, 0);
-  return found;
-}
-
 // Tickets naming the initiative's note among their KB notes come first, then the client's latest
 function ticketsOf(db: DatabaseSync, client: string, note: string) {
   return db.prepare(`SELECT id,title,lifecycle,report_line,COALESCE(last_activity_at,created_at) AS at FROM ticket
@@ -90,23 +68,23 @@ function ticketsOf(db: DatabaseSync, client: string, note: string) {
   }));
 }
 
-export function explainerInputs(cfg: Config, db: DatabaseSync, id: string): ExplainerInputs {
+export async function explainerInputs(cfg: Config, db: DatabaseSync, id: string, options: Pick<ExplainerOptions, 'notesPeer' | 'signal'> = {}): Promise<ExplainerInputs> {
   const initiative = cfg.initiatives[id];
   if (!initiative) throw new Error(`Unknown initiative ${id}`);
-  const main = vaultNote(cfg.vault.path, initiative.note);
+  const kb = notesOf(cfg, initiative.client, options.notesPeer);
+  const main = await kb.whole(initiative.note, options.signal);
   const parts = noteParts(main.text);
   const entries = parts.entries.map((entry, index) => ({ id: `L${index + 1}`, ...entry }));
   const sections = parts.sections.map((section, index) => ({ id: `S${index + 1}`, ...section }));
 
-  const index = noteIndex(cfg.vault.path);
-  const linked = [...main.text.matchAll(LINK)].flatMap((match) => index.get(match[1]!.trim().split('/').at(-1)!.toLowerCase()) ?? []);
+  const linked = (await kb.locate([...main.text.matchAll(LINK)].map((match) => match[1]!.trim().split('/').at(-1)!), options.signal)).filter((path) => path !== null);
   const notes: ExplainerInputs['notes'] = [];
   let total = 0;
   for (const path of new Set([...(initiative.related ?? []), ...linked])) {
     if (notes.length >= MAX_NOTES || total >= NOTES_BYTES) break;
     if (path === initiative.note) continue;
     let note;
-    try { note = vaultNote(cfg.vault.path, path); } catch { continue; }
+    try { note = await kb.whole(path, options.signal); } catch (error) { if (error instanceof NotesAway || options.signal?.aborted) throw error; continue; }
     const text = bytePrefix(note.text, Math.min(NOTE_BYTES, NOTES_BYTES - total));
     total += Buffer.byteLength(text);
     notes.push({ id: `N${notes.length + 1}`, path, text });
@@ -310,7 +288,7 @@ Regole per graph: ogni richiesta ancora aperta verso una persona è un arco owes
 Regole per next_you: solo lavoro di Antonio su questo progetto. Mai attività amministrative verso la sua azienda (report settimanali, timesheet, fatture, ferie). Se watched è true i messaggi del cliente arrivano da soli in Everflow: mai passi come controllare, verificare o attendere risposte o messaggi. Se watched è false si può indicare una volta di controllare un canale preciso. Mai riproporre, neanche con altre parole, i passi in hidden_next_steps: Antonio li ha tolti. 3-6 fasi, 10-16 tappe in timeline (dall'inizio del progetto a oggi), 10-25 nodi, 2-6 voci blocked_by, 2-5 next_you.`;
 
 type Fetch = typeof fetch;
-export interface ExplainerOptions { fetch?: Fetch; providers?: Readonly<Record<string, unknown>>; now?: () => number; signal?: AbortSignal }
+export interface ExplainerOptions { fetch?: Fetch; providers?: Readonly<Record<string, unknown>>; now?: () => number; signal?: AbortSignal; notesPeer?: () => Peer }
 type Message = { role: 'user' | 'assistant'; content: string };
 const event = z.looseObject({ type: z.string(), delta: z.looseObject({ type: z.string().optional(), text: z.string().optional() }).optional(), error: z.unknown().optional() });
 
@@ -397,7 +375,7 @@ export async function generateExplainer(cfg: Config, db: DatabaseSync, id: strin
   const initiative = cfg.initiatives[id];
   if (!initiative) throw new Error(`Unknown initiative ${id}`);
   const today = localTime((options.now ?? Date.now)(), cfg.overview.timezone).day;
-  const input = explainerInputs(cfg, db, id);
+  const input = await explainerInputs(cfg, db, id, options);
   const flags = flaggedItems(db, id);
   const watched = Object.hasOwn(cfg.clients, initiative.client);
   const ctx: LintContext = { watched, hidden: new Set(dismissedItems(db, id)), flagged: new Set(flags.map((flag) => flag.key)) };
@@ -428,11 +406,6 @@ export async function generateExplainer(cfg: Config, db: DatabaseSync, id: strin
     checks: { fixed: a.value.lint.fixed + b.value.lint.fixed, dropped: [...a.value.lint.dropped, ...b.value.lint.dropped].slice(0, 40) } };
 }
 
-function noteMtime(cfg: Config, id: string): number | null {
-  const initiative = cfg.initiatives[id];
-  try { return initiative ? statSync(join(cfg.vault.path, initiative.note)).mtimeMs : null; } catch { return null; }
-}
-
 export async function refreshExplainer(cfg: Config, db: DatabaseSync, id: string, options: ExplainerOptions = {}): Promise<void> {
   const now = options.now ?? Date.now;
   const previous = storedExplainer(db, id);
@@ -441,7 +414,8 @@ export async function refreshExplainer(cfg: Config, db: DatabaseSync, id: string
   const deadline = AbortSignal.timeout(cfg.overview.explainer_timeout_seconds * 1_000);
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
   try {
-    const mtime = noteMtime(cfg, id);
+    const initiative = cfg.initiatives[id];
+    const mtime = initiative ? await notesOf(cfg, initiative.client, options.notesPeer).modified(initiative.note, signal) : null;
     try {
       const explainer = await generateExplainer(cfg, db, id, { ...options, signal });
       write(db, `explainer:${id}`, JSON.stringify({ at: utc(new Date(now()).toISOString()), explainer, error: null, error_at: null, note_mtime: mtime } satisfies StoredExplainer));

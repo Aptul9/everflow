@@ -282,8 +282,9 @@ function refineBatch(db: DatabaseSync): void {
   // waiting on his choice); the card sits in Needs you meanwhile
   // prior: JSON of the state a ticket had before the Overview refresh closed it, written back on restore
   // lead: 'job', 'you' or 'unrouted' on the tickets of a client with a lead; lead_related: the earlier job quoted as context
+  // machine: the [machines] name the ticket's chat was opened on, null for the machine Everflow runs on
   // later_at: put aside by Antonio; owner_wrote_at: his first message in the ticket's chat; halt: a running turn to interrupt
-  for (const column of ['cleared_at', 'chat_running_at', 'initiative', 'origin', 'why', 'dismissed_by', 'asking', 'prior', 'lead', 'lead_related', 'later_at', 'owner_wrote_at', 'halt']) {
+  for (const column of ['cleared_at', 'chat_running_at', 'initiative', 'origin', 'why', 'dismissed_by', 'asking', 'prior', 'lead', 'lead_related', 'later_at', 'owner_wrote_at', 'halt', 'machine']) {
     if (!db.prepare('PRAGMA table_info(ticket)').all().some((row) => row.name === column)) {
       transaction(db, () => db.exec(`ALTER TABLE ticket ADD COLUMN ${column} ${column === 'lead_related' ? 'INTEGER' : 'TEXT'}`));
     }
@@ -347,6 +348,7 @@ export function openDb(path: string): DatabaseSync {
     db.exec(lookupIndexes);
     db.exec(callTable);
     db.exec(leadTables);
+    if (!db.prepare('PRAGMA table_info(lead_session)').all().some((column) => column.name === 'machine')) db.exec('ALTER TABLE lead_session ADD COLUMN machine TEXT');
     refineContext(db);
     refineStageMarks(db);
     db.exec('PRAGMA journal_mode = WAL');

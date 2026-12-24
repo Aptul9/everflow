@@ -97,14 +97,17 @@ function readChecked(absolute: string, stat: fs.Stats, relativePath: string, cap
       length += count;
       consumed(count);
     }
-    const truncated = opened.size > length;
-    let text: string;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length), { stream: truncated }); }
-    catch { throw new VaultError('Note is binary or invalid UTF-8'); }
-    if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw new VaultError('Note is binary or invalid UTF-8');
-    const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim() ?? basename(relativePath, '.md');
-    return { path: relativePath, title: title.slice(0, VAULT_LIMITS.snippetChars), text, truncated };
+    return noteText(relativePath, buffer.subarray(0, length), opened.size > length);
   } finally { fs.closeSync(fd); }
+}
+
+export function noteText(relativePath: string, bytes: Uint8Array, truncated: boolean): Note {
+  let text: string;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated }); }
+  catch { throw new VaultError('Note is binary or invalid UTF-8'); }
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw new VaultError('Note is binary or invalid UTF-8');
+  const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim() ?? basename(relativePath, '.md');
+  return { path: relativePath, title: title.slice(0, VAULT_LIMITS.snippetChars), text, truncated };
 }
 
 export function vaultRead(root: string, relativePath: string, cap = 16_384): Note {

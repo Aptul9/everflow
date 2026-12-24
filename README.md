@@ -486,6 +486,34 @@ The Host/Origin/token controls protect local page actions. They do not constrain
 - Switching on takes over the client's open tickets as jobs. Switching off turns them back into ordinary tickets and sends waiting messages to triage. Restart after changing it. Before going back to a build without leads, switch the lead off and restart once: such a build does not pick up messages still waiting for a lead.
 
 [lead-replay.ts](scripts/lead-replay.ts) replays past messages through triage and a real lead on a copy of the database, with no job chat started, and writes the routing to a report.
+
+## Client machines
+
+A client's chats can run on another OpenChamber machine, one paired with the OpenChamber this instance uses. Without `[machines]` nothing changes.
+
+```toml
+[machines.oe-vm]
+node = "0123456789ab"             # the machine's id in OpenChamber
+vault = "/home/me/Vault"          # its knowledge base: the real absolute path there, no link in it
+guide = "01_Projects/<slug>.md holds one page per project"  # optional: how that vault is laid out, for triage
+model = "provider/model"          # optional: model of its new chats, instead of the one picked on the page
+
+[clients.acme]
+accounts = ["me@acme.example"]
+machine = "oe-vm"
+directory = "/home/me/acme"       # required: an absolute path on that machine, which must exist
+```
+
+- Ticket chats, the lead chat and prepared calls of the client open there and nowhere else. While the machine is off they wait; other clients go on, since `turn_concurrency` counts per machine. Its health shows as `opencode:<machine>`.
+- An open chat stays on the machine it was opened on when the client's `machine` changes. Restart after changing it.
+- Messages stay on this instance and triage runs here, but the knowledge base it reads is the one on the client's machine. The Overview's summaries and guides of the client's initiatives read it there too, so an initiative of such a client needs `vault`.
+- Those notes are read through OpenChamber's file routes, only to search, list and read, and only `.md` notes inside `vault`; `_secrets`, links and any other path are refused ([notes.ts](src/core/notes.ts)). Triage's model has `vault_search` and `vault_read` and nothing else. A search asks for each word (the 8 longest) and keeps the notes that hold them all; a word on 500 lines or more only ranks them.
+- Messages of no known client are triaged with the vault here, never with a machine's.
+- While the machine is off, triage still proposes the ticket, with `KB not checked` in its summary. A summary or guide keeps its last version and shows the error.
+- The Overview's client chat opens on the machine. The daemon answers its `ticket list` and `ticket dismiss` within about 10 seconds of the reply.
+- A chat there has no Everflow command line. It writes commands in an `everflow` code block of its reply, and Everflow answers with the next input ([commands.ts](src/core/commands.ts)). Only commands for its own client run.
+- A reference shared with another client links nothing to or from a client with a machine, and triage cannot give its messages to another client.
+
 ## Git metadata
 
 Tests run from the completed stage. Git provenance comes from the explicit source checkout `$source`, never staged `.git`. Generate a fresh read-only index inventory before each suite. This PowerShell block preserves an empty JSON array, paths containing spaces and a failing Git exit:

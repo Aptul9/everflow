@@ -37,6 +37,12 @@ export function modelChoice(db: DatabaseSync, cfg: Config, scope: 'triage' | 'ch
   return { model, effort, default_model: fallback, overridden: model !== fallback || effort !== null };
 }
 
+// What a new chat on a machine runs with: the machine's own model when it has one, since the page lists this machine's models
+export function machineModel(db: DatabaseSync, cfg: Config, machine: string | null, scope: 'chat' | 'call' = 'chat'): Pick<ModelChoice, 'model' | 'effort'> {
+  const own = machine === null ? undefined : cfg.machines[machine]?.model;
+  return own ? { model: own, effort: null } : modelChoice(db, cfg, scope);
+}
+
 // Triage routes in the order they are tried, the chosen account first, and the model id the provider takes
 export function triageRoute(cfg: Config, model: string): { routes: string[]; model: string } {
   const configured = [...new Set(cfg.triage.providers)];

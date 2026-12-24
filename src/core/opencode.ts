@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { OpenCode } from '@opencode/client';
 import type { SessionMessageInfo, SessionStructuredError } from '@opencode/client';
 import { z } from 'zod';
 import type { Config } from './config.ts';
-import { chatDirectories } from './policy.ts';
+import { chatDirectories, clientMachine, remoteNode } from './policy.ts';
 
 interface AuthOptions {
   url: string;
@@ -13,6 +14,9 @@ interface AuthOptions {
   openchamber: boolean;
   timeoutMs: number;
   fetch?: typeof globalThis.fetch;
+  // The machine a session is on, null for this one. OpenChamber finds it by the session id alone, but forgets it when the
+  // machine is unpaired and then answers 404, as for a deleted chat: named, an absent machine is a 503
+  nodeOf?: ((session: string) => string | null) | undefined;
 }
 
 function endpoint(value: string): URL {
@@ -24,6 +28,7 @@ function endpoint(value: string): URL {
 }
 
 function directoryKey(value: string): string {
+  if (remoteNode(value)) return /^\/nodes\/[0-9a-f]{12}\/[A-Za-z]:/.test(value) ? value.replace(/\/+$/, '').toLowerCase() : value.replace(/\/+$/, '');
   const path = resolve(value);
   return process.platform === 'win32' ? path.toLowerCase() : path;
 }
@@ -56,10 +61,18 @@ export function authenticatedFetch(options: AuthOptions): typeof globalThis.fetc
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(options.timeoutMs)]);
     signal.throwIfAborted();
     if (options.openchamber && !cookie) await signIn(signal);
+    const target = new URL(request.url), session = /^\/api\/session\/(?!active$)([^/]+)/.exec(target.pathname)?.[1];
+    // OpenChamber never looks for the machine in a body: a create that names it only there opens the chat on this machine
+    const folder = request.method === 'POST' && target.pathname === '/api/session'
+      ? ((await request.clone().json()) as { location?: { directory?: string } }).location?.directory : target.searchParams.get('directory');
+    const node = session ? options.nodeOf?.(decodeURIComponent(session)) ?? null : remoteNode(folder ?? '');
+    // The header beats the query: on a file request it would widen the folder in the query to that machine's whole disk
+    const named = node !== null && !target.pathname.startsWith('/api/fs/');
     for (let attempt = 0; attempt < 2; attempt++) {
       const headers = new Headers(request.headers);
       headers.delete('cookie');
       headers.delete('authorization');
+      if (named) headers.set('x-opencode-directory', `/nodes/${node}/`);
       if (options.openchamber) headers.set('cookie', cookie);
       else if (options.password) headers.set('authorization', `Basic ${Buffer.from(`opencode:${options.password}`).toString('base64')}`);
       const response = await fetch(request.clone(), { headers, redirect: 'error', signal });
@@ -70,9 +83,12 @@ export function authenticatedFetch(options: AuthOptions): typeof globalThis.fetc
         continue;
       }
       if (!response.ok) {
-        await response.body?.cancel();
+        if (node && response.status === 404 && (await response.text()).includes('node_not_found')) {
+          throw Object.assign(new Error(`OpenChamber is not paired with machine ${node}`), { status: 503 });
+        }
+        await response.body?.cancel().catch(() => {});
         const error = httpError(response.status, response.status === 401 && (options.openchamber || !!options.password), response.headers);
-        if (response.status === 404 && /^\/api\/session\/[^/]+/.test(new URL(request.url).pathname)) Object.assign(error, { resource: 'session' });
+        if (response.status === 404 && session) Object.assign(error, { resource: 'session' });
         throw error;
       }
       return response;
@@ -87,7 +103,11 @@ export interface TransportOptions {
   password?: string;
   settingsPath?: string;
   readSettings?: (path: string) => unknown;
+  nodeOf?: (session: string) => string | null;
 }
+
+// The reads of files Everflow asks OpenChamber for. path is relative to the folder of the request, which OpenChamber stays inside
+export type FileQuery = { route: 'find-in-files' | 'search'; query: string; limit: number } | { route: 'stat' | 'read' | 'list'; path: string };
 
 export interface TurnDetail {
   state: 'absent' | 'waiting' | 'running' | 'terminal';
@@ -212,9 +232,16 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     password = settings.desktopUiPassword;
   }
   const base = endpoint(url).href.replace(/\/$/, '');
-  const fetcher = authenticatedFetch({ url, password, openchamber, timeoutMs: options.timeoutMs ?? 30_000, ...(options.fetch ? { fetch: options.fetch } : {}) });
+  const fetcher = authenticatedFetch({ url, password, openchamber, nodeOf: options.nodeOf, timeoutMs: options.timeoutMs ?? 30_000, ...(options.fetch ? { fetch: options.fetch } : {}) });
   const client = OpenCode.make({ baseUrl: base, fetch: fetcher });
   const request = (signal?: AbortSignal) => signal ? { signal } : {};
+  // The sessions running a turn: OpenChamber answers for one machine at a time, this one without a folder
+  const active = async (session: string, signal?: AbortSignal): Promise<Record<string, { type?: string }>> => {
+    const node = options.nodeOf?.(session);
+    if (!node) return client.session.active(request(signal));
+    const response = await fetcher(`${base}/api/session/active?${new URLSearchParams({ directory: `/nodes/${node}/` })}`, request(signal));
+    return ((await response.json()) as { data?: Record<string, { type?: string }> }).data ?? {};
+  };
   // Newest first; enough ends the walk at the first page that settles what the caller reads
   const history = async (session: string, signal?: AbortSignal, enough?: (messages: SessionMessageInfo[]) => boolean) => {
     const messages: SessionMessageInfo[] = [];
@@ -274,6 +301,9 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     return ((await response.json()) as { pending?: Pending }).pending ?? {};
   };
   return {
+    file: (folder: string, query: FileQuery, signal?: AbortSignal): Promise<Response> =>
+      fetcher(`${base}/api/fs/${query.route}?${new URLSearchParams({ directory: folder,
+        ...('path' in query ? { path: `${folder}/${query.path}` } : { query: query.query, limit: String(query.limit), respectGitignore: 'false' }) })}`, request(signal)),
     // choice: the page's model/effort for new chats; without it the config model and the model's default effort
     // directory: the client's project folder, default [opencode] directory
     async create(title: string, store: string, ticket: number, signal?: AbortSignal, choice?: { model: string; effort: string | null },
@@ -299,9 +329,9 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
     async providers(signal?: AbortSignal) {
       return (await client.provider.list({ location: { directory: cfg.opencode.directory } }, request(signal))).data;
     },
-    // Every chat folder: the ticket's client can change between a lost create and its recovery
-    async findTicket(store: string, ticket: number, signal?: AbortSignal): Promise<string | null> {
-      return tagged(chatDirectories(cfg), store, 'ticket', ticket, signal);
+    // Every chat folder of the client's machine: the ticket's client can change between a lost create and its recovery
+    async findTicket(store: string, ticket: number, signal?: AbortSignal, owner: string | null = null): Promise<string | null> {
+      return tagged(chatDirectories(cfg, owner), store, 'ticket', ticket, signal);
     },
     // The call's chat folder: a create that timed out here may still have opened the session there
     async findCall(store: string, call: string, directory: string, signal?: AbortSignal): Promise<string | null> {
@@ -340,7 +370,7 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
       return (await history(session, signal)).flatMap((message) => message.type === 'user' ? [{ id: message.id, created: message.time.created }] : []);
     },
     async running(session: string, signal?: AbortSignal): Promise<boolean> {
-      return (await client.session.active(request(signal)))[session]?.type === 'running';
+      return (await active(session, signal))[session]?.type === 'running';
     },
     waits,
     // The first thing the session waits on Antonio for: its open questions, read from opencode itself, then permission
@@ -369,3 +399,22 @@ export function connect(cfg: Config, options: TransportOptions = {}) {
 }
 
 export type Peer = ReturnType<typeof connect>;
+
+// The machine id a chat of this database is on, null for this machine
+export function sessionNode(cfg: Config, db: DatabaseSync, session: string): string | null {
+  const row = db.prepare('SELECT machine FROM ticket WHERE session_id=?1 UNION ALL SELECT machine FROM lead_session WHERE session_id=?1').get(session);
+  if (!row) {
+    // An Overview chat, today's or the one it replaced
+    const chat = db.prepare(`SELECT json_extract(value,'$.session_id')=?1 AS current,json_extract(value,'$.directory') AS directory,json_extract(value,'$.previous_directory') AS previous
+      FROM setting WHERE key GLOB 'overview.chat:*' AND json_valid(value) AND ?1 IN (json_extract(value,'$.session_id'),json_extract(value,'$.previous'))`).get(session);
+    if (chat) return remoteNode(String((chat.current ? chat.directory : chat.previous) ?? ''));
+  }
+  const machine = row ? row.machine as string | null : clientMachine(cfg, db.prepare('SELECT client FROM call_prep WHERE session_id=?').get(session)?.client as string | null | undefined);
+  return (machine ? cfg.machines[machine]?.node : undefined) ?? null;
+}
+
+/** connect for the chats this database knows, each addressed on the machine it was opened on. */
+export function connectFor(cfg: Config, db: DatabaseSync, options: TransportOptions = {}): Peer {
+  if (!Object.keys(cfg.machines).length) return connect(cfg, options);
+  return connect(cfg, { ...options, nodeOf: (session) => sessionNode(cfg, db, session) });
+}

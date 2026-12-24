@@ -8,11 +8,15 @@ import type { Config } from './config.ts';
 import { openDb, transaction } from './db.ts';
 import { backoff, classify, complete, defer, fail, healthError, healthOk, owns } from './jobs.ts';
 import type { Job } from './jobs.ts';
+import { notesOf } from './notes.ts';
+import type { Notes } from './notes.ts';
+import type { Peer } from './opencode.ts';
+import { clientMachine } from './policy.ts';
 import { modelChoice, triageRoute } from './settings.ts';
 import { applyDecision, assessmentPayload, batchMessages, conversationHistory, feedback, forwardUnjudged, modelDecisionSchema, route, ticketRecord, TicketError } from './tickets.ts';
 import type { Decision, Route, Ticket } from './tickets.ts';
 import { utc } from './time.ts';
-import { isNotePath, VAULT_LIMITS, VaultError, vaultRead, vaultSearch } from './vault.ts';
+import { isNotePath, VAULT_LIMITS, VaultError } from './vault.ts';
 
 interface InvalidResponse { raw: string; parse_error: string }
 
@@ -69,6 +73,8 @@ export interface AssessmentOptions {
   db?: DatabaseSync;
   offer?: () => AssessmentInput | null;
   owned?: () => boolean;
+  // How the notes on a client's machine are reached; tests bring their own
+  notesPeer?: () => Peer;
 }
 
 export class ObsoleteAssessment extends Error {}
@@ -131,10 +137,14 @@ export function clientRoles(cfg: Config, only?: string): string[] {
   return roles.length ? [`Antonio's role per client, from his configuration (trusted). For a listed client, work outside its role is not on_us; clients not listed follow the rules above alone:\n${roles.join('\n')}`] : [];
 }
 
-function systemPrompt(cfg: Config): string {
-  const guide = cfg.vault.guide?.trim();
-  return [system, ...(guide ? [`Vault layout, from Antonio's configuration (trusted): ${guide}`] : []),
-    ...clientRoles(cfg)].join('\n');
+// The layout of the vault being read: a machine's own, never the one here in its place
+export function vaultGuide(cfg: Config, machine: string | null): string[] {
+  const guide = (machine === null ? cfg.vault.guide : cfg.machines[machine]?.guide)?.trim();
+  return guide ? [`Vault layout, from Antonio's configuration (trusted): ${guide}`] : [];
+}
+
+function systemPrompt(cfg: Config, machine: string | null): string {
+  return [system, ...vaultGuide(cfg, machine), ...clientRoles(cfg)].join('\n');
 }
 
 function timeout(): DOMException { return new DOMException('Assessment wall budget exhausted', 'TimeoutError'); }
@@ -185,13 +195,21 @@ function retryTime(db: DatabaseSync, id: string): number {
   return typeof detail.retry_at === 'string' ? Date.parse(detail.retry_at) || 0 : 0;
 }
 
-export function assess(cfg: Config, context: AssessmentContext, candidates: readonly { id: number }[], mode: AssessmentInput['mode'],
+export async function assess(cfg: Config, context: AssessmentContext, candidates: readonly { id: number }[], mode: AssessmentInput['mode'],
   signal?: AbortSignal, options: AssessmentOptions = {}): Promise<Decision> {
-  return assessWith(cfg, { context, candidates, mode }, { system: systemPrompt(cfg), parse: (raw, current) => parseDecision(raw, current.candidates, current.context.allowed_clients) }, signal, options);
+  // The notes are those of the one client the messages came from; without one, the vault here and never a machine's
+  const inferred = Array.isArray(context.inferred_clients) ? context.inferred_clients as string[] : [];
+  const client = inferred.length === 1 ? inferred[0]! : null;
+  const notes = notesOf(cfg, client, options.notesPeer);
+  const decision = await assessWith(cfg, { context, candidates, mode }, { notes, system: systemPrompt(cfg, notes.machine),
+    parse: (raw, current) => parseDecision(raw, current.candidates, current.context.allowed_clients) }, signal, options);
+  // Paths of one vault say nothing on a ticket whose chat reads another
+  const kb_notes = clientMachine(cfg, decision.client ?? client) === notes.machine ? decision.kb_notes : [];
+  return { ...decision, kb_notes, ...(notes.away && decision.on_us ? { summary: `${decision.summary} KB not checked: ${notes.machine} could not be read.`.trim() } : {}) };
 }
 
 // One judgement on the triage routes with the read-only vault tools: the prompt and the answer it must give are the caller's
-export async function assessWith<T>(cfg: Config, input: AssessmentInput, contract: { system: string; parse: (raw: string, current: AssessmentInput) => T },
+export async function assessWith<T>(cfg: Config, input: AssessmentInput, contract: { notes: Notes; system: string; parse: (raw: string, current: AssessmentInput) => T },
   signal?: AbortSignal, options: AssessmentOptions = {}): Promise<T> {
   const now = options.now ?? Date.now;
   const deadline = now() + cfg.triage.timeout_seconds * 1_000;
@@ -297,17 +315,18 @@ export async function assessWith<T>(cfg: Config, input: AssessmentInput, contrac
           try {
             if (tool.name === 'vault_search') {
               const args = searchArgs.parse(tool.input);
-              const hits = vaultSearch(cfg.vault.path, args.query, args.limit);
+              const hits = await contract.notes.search(args.query, args.limit, signal);
               for (const hit of hits) paths.add(hit.path);
               result = hits;
             } else if (tool.name === 'vault_read') {
               const args = readArgs.parse(tool.input);
               if (!paths.has(args.path)) throw new VaultError('Path was not offered by vault_search');
-              result = vaultRead(cfg.vault.path, args.path, args.cap);
+              result = await contract.notes.read(args.path, args.cap, signal);
             } else throw new VaultError('Unknown tool; only vault_search and vault_read are allowed');
           } catch (error) {
+            if (signal?.aborted) throw cancelled(signal);
             if (!(error instanceof VaultError || error instanceof z.ZodError || error instanceof RangeError)) throw error;
-            result = { error: error.message };
+            result = { error: contract.notes.away ? `${error.message}. Decide without the knowledge base.` : error.message };
             isError = true;
           }
           results.push({ type: 'tool_result', tool_use_id: tool.id, content: JSON.stringify(result), ...(isError ? { is_error: true } : {}) });

@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { Config } from './config.ts';
 import { callPass } from './calls.ts';
 import { archive, collect, forward, startChat, sync } from './chat.ts';
+import { answerClientChats } from './client-chat.ts';
 import type { ChatOptions } from './chat.ts';
 import { transaction } from './db.ts';
 import { bounded, childEnvironment, DaemonError } from './daemon.ts';
@@ -27,7 +28,7 @@ import { localTime, workingDays } from './initiative-state.ts';
 import { expireWaits } from './tickets.ts';
 import { ACCOUNT_CHECK_MS, applyAccounts, nextAccountCheck, readAccounts } from './meridian.ts';
 import { startRetitler, startSessionEvents } from './retitle.ts';
-import { connect } from './opencode.ts';
+import { connect, connectFor } from './opencode.ts';
 import type { Peer } from './opencode.ts';
 import { storeModelOptions, takeModelRequest } from './settings.ts';
 import { sourceAccounts } from './policy.ts';
@@ -322,13 +323,20 @@ export function replayQuarantine(db: DatabaseSync, selection: number | 'all', at
 export function scheduleMaintenance(db: DatabaseSync, cfg: Config, at?: string): void {
   transaction(db, () => {
     const now = utc(at), day = now.slice(0, 10);
+    // A machine that does not answer is asked for one chat at a time until it does: every chat there would hold a worker 15 seconds
+    const down = new Set(db.prepare("SELECT substr(dependency,10) AS machine FROM health WHERE dependency LIKE 'opencode:%' AND state IN ('retrying','failing')").all().map((row) => String(row.machine)));
+    const asked = new Set(down.size ? db.prepare("SELECT DISTINCT t.machine FROM job j JOIN ticket t ON t.id=j.ticket WHERE t.machine IS NOT NULL AND j.kind IN ('sync','archive') AND j.state IN ('queued','running')").all().map((row) => String(row.machine)) : []);
     // A dismissed ticket gets a sync only until its session title says so. Titles otherwise move through stage marks and OpenCode
     // events (retitle.ts); this interval only repairs what those missed. An archived chat needs no archive run: a new turn
     // unarchives it and clears archived_at first.
-    for (const row of db.prepare(`SELECT id,lifecycle,archived_at FROM ticket WHERE approved_at IS NOT NULL AND session_id IS NOT NULL
+    for (const row of db.prepare(`SELECT id,lifecycle,archived_at,machine FROM ticket WHERE approved_at IS NOT NULL AND session_id IS NOT NULL
       AND (lifecycle<>'dismissed' OR COALESCE(session_title,'') NOT LIKE '[Skipped]%') ORDER BY id`).all()) {
       const ticket = Number(row.id);
       if (hasPendingInput(db, ticket, -1, true)) continue;
+      if (typeof row.machine === 'string' && down.has(row.machine)) {
+        if (asked.has(row.machine)) continue;
+        asked.add(row.machine);
+      }
       // A collector parked on a reply without a valid STATUS leaves the sync on, to read a later STATUS that settles it
       for (const kind of row.lifecycle === 'dismissed' || row.archived_at || hasPendingInput(db, ticket) ? ['sync'] as const : ['sync', 'archive'] as const) {
         if (db.prepare("SELECT 1 FROM job WHERE kind=? AND ticket=? AND state IN ('queued','running')").get(kind, ticket)) continue;
@@ -389,7 +397,7 @@ export async function runJob(cfg: Config, db: DatabaseSync, job: Job, options: C
       onProposal: (ticket, batch) => pickProposal(cfg, db, ticket, batch, options.signal ? { signal: options.signal } : {}) });
     return;
   }
-  const chatOptions = { ...options, ...(options.peer || cfg.opencode.timeout_seconds === undefined ? {} : { peer: connect(cfg, { timeoutMs: cfg.opencode.timeout_seconds * 1000 }) }) };
+  const chatOptions = { ...options, ...(options.peer || cfg.opencode.timeout_seconds === undefined ? {} : { peer: connectFor(cfg, db, { timeoutMs: cfg.opencode.timeout_seconds * 1000 }) }) };
   await ({ start_chat: startChat, forward, collect, sync, archive })[job.kind](cfg, db, job, chatOptions);
 }
 
@@ -461,7 +469,7 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
     if (callRun || stopped || !cfg.calls.enabled) return;
     const readNow = Date.now() - callsReadAt >= cfg.jobs.sync_seconds * 1000;
     if (readNow) callsReadAt = Date.now();
-    callRun = callPass(db, cfg, { peer: () => connect(cfg), signal: calls.signal, readNow })
+    callRun = callPass(db, cfg, { peer: () => connectFor(cfg, db), signal: calls.signal, readNow })
       .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'calls.refresh-failed', ...failureFields(error, 'calls.refresh') }); })
       .finally(() => { callRun = undefined; });
   };
@@ -470,9 +478,18 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
   const leads = new AbortController();
   const routeLeads = () => {
     if (leadRun || stopped || !Object.values(cfg.clients).some((client) => client.lead)) return;
-    leadRun = leadPass(cfg, db, { peer: () => connect(cfg), signal: leads.signal, buildReceipt: options.buildReceipt })
+    leadRun = leadPass(cfg, db, { peer: () => connectFor(cfg, db), signal: leads.signal, buildReceipt: options.buildReceipt })
       .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'lead.pass-failed', ...failureFields(error, 'lead.pass') }); })
       .finally(() => { leadRun = undefined; });
+  };
+  // Commands the Overview's chats on other machines wrote in their replies: one pass at a time
+  let answerRun: Promise<void> | undefined;
+  const overviewChats = new AbortController();
+  const answerChats = () => {
+    if (answerRun || stopped || !cfg.chats.enabled || !Object.keys(cfg.machines).length) return;
+    answerRun = answerClientChats(cfg, db, { peer: () => connectFor(cfg, db), signal: overviewChats.signal })
+      .catch((error: unknown) => { if (!stopped) log({ source: 'daemon', code: 'overview.answer-failed', ...failureFields(error, 'overview.answer') }); })
+      .finally(() => { answerRun = undefined; });
   };
   // Meridian says whether each triage account can serve; a local read, no tokens
   const checkAccounts = () => {
@@ -496,11 +513,12 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
       stage = 'runtime.schedule';
       schedule(db, cfg);
       stage = 'runtime.lead'; routeLeads();
+      stage = 'runtime.overview-chat'; answerChats();
       // A repair sweep over every chat: once per interval, not after each finished job
       if (Date.now() - maintainedAt >= cfg.jobs.collect_seconds * 1000) { stage = 'runtime.maintenance'; scheduleMaintenance(db, cfg); maintainedAt = Date.now(); }
       for (const id of reconcile) if (['done', 'cancelled', 'parked'].includes(String(db.prepare('SELECT state FROM job WHERE id=?').get(id)?.state))) reconcile.delete(id);
       // A recovery waiting out its rate-limit backoff keeps its slot and its ticket's order, but does not hold other tickets' new input until due
-      const holding = () => { const now = utc(); return [...reconcile].some((id) => holdsInput(db, id, now)); };
+      const holding = () => { const now = utc(); return [...reconcile].some((id) => holdsInput(db, id, now, cfg)); };
       for (;;) {
         stage = 'runtime.claim';
         const job = claim(db, cfg, options.runId, undefined, { runtime: true, inputReady: !holding() });
@@ -550,8 +568,8 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
   const heartbeatTimer = setInterval(beat, cfg.jobs.heartbeat_seconds * 1000);
   interval.unref(); heartbeatTimer.unref();
   const close = () => closing ??= (async () => {
-    stopped = true; clearInterval(interval); clearInterval(heartbeatTimer); summaries.abort(); explanations.abort(); calls.abort(); leads.abort();
-    await bounded(Promise.allSettled([summaryRun, guideRun, callRun, leadRun].filter((run): run is Promise<void> => !!run)), 5000, 'initiatives.stop-timeout');
+    stopped = true; clearInterval(interval); clearInterval(heartbeatTimer); summaries.abort(); explanations.abort(); calls.abort(); leads.abort(); overviewChats.abort();
+    await bounded(Promise.allSettled([summaryRun, guideRun, callRun, leadRun, answerRun].filter((run): run is Promise<void> => !!run)), 5000, 'initiatives.stop-timeout');
     retitler?.close(); await events?.close();
     for (const active of inFlight.values()) active.controller.abort();
     for (const { child } of watchers) if (child.connected) child.send({ type: 'everflow.stop' }, () => {});

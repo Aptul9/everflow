@@ -6,8 +6,8 @@ import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { healthError, healthOk, sessionGone } from './jobs.ts';
 import type { Peer } from './opencode.ts';
-import { clientsFor } from './policy.ts';
-import { modelChoice } from './settings.ts';
+import { clientMachine, clientsFor, remoteNode } from './policy.ts';
+import { machineModel } from './settings.ts';
 import { utc } from './time.ts';
 
 // A call flagged with "Prepara call" in the OE Copilot calendar, as the gateway returns it (communication service /everflow/calls).
@@ -98,6 +98,9 @@ export function callBrief(cfg: Config, call: FlaggedCall, client: string | null)
   const initiatives = client ? Object.entries(cfg.initiatives).filter(([, initiative]) => initiative.client === client) : [];
   const role = client ? cfg.clients[client]?.role?.trim() : undefined;
   const line = (label: string, value: string | null | undefined) => value ? `\n- ${label}: ${value}` : '';
+  // On the client's own machine the notes are that machine's
+  const machine = clientMachine(cfg, client), vault = machine === null ? cfg.vault.path : cfg.machines[machine]?.vault;
+  const at = (path: string) => machine === null ? join(cfg.vault.path, path) : vault ? `${vault}/${path}` : path;
   return `Everflow brief: prepare Antonio for a call. He flagged it with "Prepara call" in his calendar.
 
 The call:
@@ -107,9 +110,9 @@ The call:
 ${client ? `Who Antonio is at ${client}: ${role || '(no role configured; read it from the notes below)'}
 
 Initiatives of ${client} (vault notes):
-${initiatives.map(([id, initiative]) => `- ${id}: ${initiative.title}. Note: ${join(cfg.vault.path, initiative.note)}${initiative.related?.length
-    ? `. Related: ${initiative.related.map((path) => join(cfg.vault.path, path)).join(', ')}` : ''}`).join('\n') || '- (none configured)'}
-` : ''}Vault: ${cfg.vault.path}
+${initiatives.map(([id, initiative]) => `- ${id}: ${initiative.title}. Note: ${at(initiative.note)}${initiative.related?.length
+    ? `. Related: ${initiative.related.map(at).join(', ')}` : ''}`).join('\n') || '- (none configured)'}
+` : ''}Vault: ${vault ?? 'the knowledge base of this machine'}
 
 Your task now:
 - Read the mails and chats related to this meeting if that helps (search by title, organizer and client).
@@ -190,11 +193,11 @@ export async function prepareCalls(db: DatabaseSync, cfg: Config, options: CallP
       if (!session) {
         prompt ??= `msg_${randomUUID().replaceAll('-', '')}`;
         const directory = callDirectory(cfg, row.client);
-        mkdirSync(directory, { recursive: true });
+        if (!remoteNode(directory)) mkdirSync(directory, { recursive: true });
         const title = callTitle(call);
         // a create that timed out here may have opened the chat anyway: adopt it rather than open a second one
         session = await peer.findCall(store(db), row.key, directory, options.signal)
-          ?? (await peer.createSession(title, { store_id: store(db), call: row.key }, options.signal, modelChoice(db, cfg, 'call'), directory)).id;
+          ?? (await peer.createSession(title, { store_id: store(db), call: row.key }, options.signal, machineModel(db, cfg, clientMachine(cfg, row.client), 'call'), directory)).id;
         if (!session) throw failure(502, 'calls.session', 'OpenCode returned no session identity');
         set(db, row.key, { session_id: session, prompt_id: prompt, title, state: 'preparing', error: null }, at);
       }
