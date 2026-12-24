@@ -72,5 +72,5 @@ Two Everflow instances run today, one per machine, each with its own board. One 
 
 ## Left open
 
-- **Where the central instance runs.** It needs an OpenChamber paired with every client machine. On 2026-12-24 the laptop is paired with oe-vm; oe-vm is paired with none.
+- **Pairing.** The central instance runs on oe-vm, whose OpenChamber has to be paired with every client machine. On 2026-12-24 it is paired with none; only the laptop is paired with oe-vm.
 - **Google Chat.** One instance reads one Google Chat account, and the two live instances use different ones.
