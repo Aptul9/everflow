@@ -25,7 +25,7 @@ const { claim } = await core<typeof import('../src/core/jobs.ts')>('jobs');
 const { leadPass } = await core<typeof import('../src/core/lead-chat.ts')>('lead-chat');
 const { handleLeadTriage } = await core<typeof import('../src/core/lead-triage.ts')>('lead-triage');
 const { waitingMessages } = await core<typeof import('../src/core/lead.ts')>('lead');
-const { connect } = await core<typeof import('../src/core/opencode.ts')>('opencode');
+const { connectFor } = await core<typeof import('../src/core/opencode.ts')>('opencode');
 const { utc } = await core<typeof import('../src/core/time.ts')>('time');
 const client = values.client!, from = utc(values.from!), to = utc(values.to!), out = resolve(values.out!), limit = Number(values.limit ?? Infinity);
 const say = (value: unknown) => console.log(JSON.stringify(value));
@@ -138,7 +138,7 @@ async function route(cfg: Config, db: DatabaseSync, at: string): Promise<void> {
   // The minutes a message may wait run on today's clock, the prompt shows the replayed one
   db.prepare('UPDATE lead_message SET queued_at=? WHERE settled_at IS NULL AND turn IS NULL').run(utc());
   for (;;) {
-    await leadPass(cfg, db, { peer: () => connect(cfg), buildReceipt: values.receipt!, shown: at, extra: NOTICE });
+    await leadPass(cfg, db, { peer: () => connectFor(cfg, db), buildReceipt: values.receipt!, shown: at, extra: NOTICE });
     if (!db.prepare("SELECT 1 FROM lead_turn WHERE state IN ('prepared','admitted')").get() && !waitingMessages(db, client).some((row) => row.turn === null)) return;
     await new Promise((done) => setTimeout(done, 3_000));
   }

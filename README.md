@@ -486,6 +486,29 @@ The Host/Origin/token controls protect local page actions. They do not constrain
 - Switching on takes over the client's open tickets as jobs. Switching off turns them back into ordinary tickets and sends waiting messages to triage. Restart after changing it. Before going back to a build without leads, switch the lead off and restart once: such a build does not pick up messages still waiting for a lead.
 
 [lead-replay.ts](scripts/lead-replay.ts) replays past messages through triage and a real lead on a copy of the database, with no job chat started, and writes the routing to a report.
+
+## Client machines
+
+A client's chats can run on another OpenChamber machine, one paired with the OpenChamber this instance uses. Without `[machines]` nothing changes.
+
+```toml
+[machines.oe-vm]
+node = "0123456789ab"             # the machine's id in OpenChamber
+vault = "/home/me/Vault"          # optional: told to its chats
+model = "provider/model"          # optional: model of its new chats, instead of the one picked on the page
+
+[clients.acme]
+accounts = ["me@acme.example"]
+machine = "oe-vm"
+directory = "/home/me/acme"       # required: an absolute path on that machine, which must exist
+```
+
+- Ticket chats, the lead chat and prepared calls of the client open there and nowhere else. While the machine is off they wait; other clients go on, since `turn_concurrency` counts per machine. Its health shows as `opencode:<machine>`.
+- An open chat stays on the machine it was opened on when the client's `machine` changes. Restart after changing it.
+- Messages, triage and the knowledge base triage reads stay on this instance. The Overview's client chat runs here too.
+- A chat there has no Everflow command line. It writes commands in an `everflow` code block of its reply, and Everflow answers with the next input ([commands.ts](src/core/commands.ts)). Only commands for its own client run.
+- A reference shared with another client links nothing to or from a client with a machine, and triage cannot give its messages to another client.
+
 ## Git metadata
 
 Tests run from the completed stage. Git provenance comes from the explicit source checkout `$source`, never staged `.git`. Generate a fresh read-only index inventory before each suite. This PowerShell block preserves an empty JSON array, paths containing spaces and a failing Git exit:

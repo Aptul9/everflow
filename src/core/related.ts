@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { routeSchema, triageProviders } from './kb-agent.ts';
-import { clientsFor } from './policy.ts';
+import { clientMachine, clientsFor } from './policy.ts';
 import { modelChoice, triageRoute } from './settings.ts';
 import { briefMessages } from './tickets.ts';
 import type { Message, Ticket } from './tickets.ts';
@@ -86,7 +86,8 @@ export function relatedPool(db: DatabaseSync, cfg: Pick<Config, 'clients'>, tick
   // Mail of the client, else of an account no client claims; another client's mail never
   const mailClient = new Map<number, boolean>(conversations.filter((row) => MAIL.has(String(row.source))).flatMap((row): [number, boolean][] => {
     const owners = clientsFor(cfg, String(row.account), []);
-    return owners.length === 0 ? [[Number(row.id), false]] : owners.length === 1 && owners[0] === client ? [[Number(row.id), true]] : [];
+    // Mail of no client never goes to a machine set aside for one
+    return owners.length === 0 ? clientMachine(cfg, client) ? [] : [[Number(row.id), false]] : owners.length === 1 && owners[0] === client ? [[Number(row.id), true]] : [];
   }));
   const who = people(db, inputs);
   const terms: string[] = [], values: SQLInputValue[] = [];
@@ -241,7 +242,7 @@ export function searchMessages(db: DatabaseSync, cfg: Pick<Config, 'clients'>, a
   const scope = db.prepare('SELECT id,source,account FROM conversation').all().filter((row) => {
     if (args.conversation !== undefined && Number(row.id) !== args.conversation) return false;
     const owners = clientsFor(cfg, String(row.account), []);
-    return owners.length === 1 && owners[0] === args.client || !!person && owners.length === 0 && MAIL.has(String(row.source));
+    return owners.length === 1 && owners[0] === args.client || !!person && owners.length === 0 && !clientMachine(cfg, args.client) && MAIL.has(String(row.source));
   }).map((row) => Number(row.id));
   const terms: string[] = [], values: SQLInputValue[] = [];
   const words = (args.query ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, SEARCH.words);

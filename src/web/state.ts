@@ -53,7 +53,7 @@ export function ticketDetail(db: DatabaseSync, id: number): TicketDetail {
     asking: row.lifecycle === 'active' && row.asking ? String((JSON.parse(row.asking) as { text?: unknown }).text ?? '') : null, chat_waiting_since: typeof waiting === 'string' ? waiting : null, session_title: row.session_title, reason: timeline.find((event) => event.kind === 'triage')?.body ?? null,
     why: parseWhy(row.why), dismissed_by: row.dismissed_by === 'overview_chat' || row.dismissed_by === 'overview_refresh' ? row.dismissed_by : null, restorable: restorable(row), fresh: null,
     ...(row.lead ? { lead: row.lead, ...(row.lead === 'unrouted' && row.lead_related ? { lead_shared: true } : {}), later_at: row.later_at ?? null, ...(row.later_at ? { later_messages: laterMessages(db, id, row.later_at) } : {}) } : {}),
-    timeline_revision: representation(timeline).etag, messages, related, refs };
+    ...(row.machine ? { machine: row.machine } : {}), timeline_revision: representation(timeline).etag, messages, related, refs };
   return { ticket, messages, refs, timeline };
 }
 

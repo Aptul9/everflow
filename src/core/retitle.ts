@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import { enqueue, hasPendingInput, healthError, healthOk } from './jobs.ts';
-import { askingValue, connect, formQuestion, permissionWait } from './opencode.ts';
+import { askingValue, connectFor, formQuestion, permissionWait } from './opencode.ts';
 import type { Peer } from './opencode.ts';
 import { stageTitle } from './tickets.ts';
 import { utc } from './time.ts';
@@ -11,6 +11,14 @@ import { utc } from './time.ts';
 // Page actions run in Next's own module graph, so the wake function is found through a process-wide symbol
 export const RETITLE_WAKE = Symbol.for('everflow.retitle.wake');
 export function wakeRetitle(): void { (globalThis as Record<symbol, (() => void) | undefined>)[RETITLE_WAKE]?.(); }
+
+// Machines that lately did not answer: a call to one that is off takes about 15 seconds, so a pass over every chat leaves
+// its chats out for a while instead of paying that for each and holding the others
+export class Away {
+  private readonly until = new Map<string, number>();
+  has(machine: unknown): boolean { return typeof machine === 'string' && (this.until.get(machine) ?? 0) > Date.now(); }
+  mark(machine: string): void { this.until.set(machine, Date.now() + 60_000); }
+}
 
 type Log = (event: { source: string; code: string; [key: string]: unknown }) => void;
 // Work that writes the title itself after reading the chat: an input in flight, or a collector or sync running or due now
@@ -20,12 +28,13 @@ const reportPending = `SELECT 1 FROM job WHERE ticket=? AND (state='running' AND
 const mark = (db: DatabaseSync, ticket: number) => db.prepare('INSERT OR REPLACE INTO stage_dirty(ticket,at) VALUES (?,?)').run(ticket, utc());
 
 /** Renames every marked ticket whose derived title differs from the last one written; a write meanwhile keeps the mark. */
-export async function retitlePass(db: DatabaseSync, peer: Pick<Peer, 'get' | 'rename'>, signal?: AbortSignal): Promise<void> {
+export async function retitlePass(db: DatabaseSync, peer: Pick<Peer, 'get' | 'rename'>, signal?: AbortSignal, away = new Away()): Promise<void> {
   for (const row of db.prepare('SELECT ticket FROM stage_dirty ORDER BY at,ticket').all()) {
     signal?.throwIfAborted();
     const ticket = Number(row.ticket);
-    const owner = db.prepare('SELECT session_id,approved_at,session_title FROM ticket WHERE id=?').get(ticket);
+    const owner = db.prepare('SELECT session_id,approved_at,session_title,machine FROM ticket WHERE id=?').get(ticket);
     if (!owner?.session_id || !owner.approved_at) { db.prepare('DELETE FROM stage_dirty WHERE ticket=?').run(ticket); continue; }
+    if (away.has(owner.machine)) continue;
     // That work writes the title with its report; its job finishing marks the ticket again
     if (db.prepare(reportPending).get(ticket, utc())) continue;
     const session = String(owner.session_id), title = stageTitle(db, ticket);
@@ -36,6 +45,8 @@ export async function retitlePass(db: DatabaseSync, peer: Pick<Peer, 'get' | 're
       } catch (error) {
         // The chat was deleted in OpenChamber: nothing left to name
         if ((error as { resource?: unknown }).resource === 'session') { db.prepare('DELETE FROM stage_dirty WHERE ticket=?').run(ticket); continue; }
+        // The mark stays for a later pass; the chats of the other machines go on
+        if (typeof owner.machine === 'string' && !signal?.aborted) { away.mark(owner.machine); continue; }
         throw error;
       }
     }
@@ -48,8 +59,8 @@ export async function retitlePass(db: DatabaseSync, peer: Pick<Peer, 'get' | 're
 }
 
 export function startRetitler(cfg: Config, db: DatabaseSync, options: { log: Log; peer?: () => Pick<Peer, 'get' | 'rename'> }) {
-  const peer = options.peer ?? (() => connect(cfg, cfg.opencode.timeout_seconds === undefined ? {} : { timeoutMs: cfg.opencode.timeout_seconds * 1000 }));
-  const controller = new AbortController();
+  const peer = options.peer ?? (() => connectFor(cfg, db, cfg.opencode.timeout_seconds === undefined ? {} : { timeoutMs: cfg.opencode.timeout_seconds * 1000 }));
+  const controller = new AbortController(), away = new Away();
   let running = false, again = false, failures = 0, timer: ReturnType<typeof setTimeout> | undefined;
   const wake = () => {
     if (controller.signal.aborted) return;
@@ -60,7 +71,7 @@ export function startRetitler(cfg: Config, db: DatabaseSync, options: { log: Log
   const run = async () => {
     running = true;
     try {
-      do { again = false; await retitlePass(db, peer(), controller.signal); } while (again && !controller.signal.aborted);
+      do { again = false; await retitlePass(db, peer(), controller.signal, away); } while (again && !controller.signal.aborted);
       failures = 0;
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -152,16 +163,20 @@ export function applySessionEvent(db: DatabaseSync, event: SessionEvent, at = ut
 
 /** Puts each running chat's card where what it waits on says: Needs you while it waits on Antonio, back once it does not.
  * Covers OpenChamber pages, which send no opencode event, and any event missed. Returns whether a card moved. */
-export async function waitPass(db: DatabaseSync, peer: Pick<Peer, 'waits' | 'waiting'>, signal?: AbortSignal): Promise<boolean> {
-  const rows = db.prepare(`SELECT id,session_id FROM ticket WHERE lifecycle='active' AND approved_at IS NOT NULL AND session_id IS NOT NULL
-    AND (chat_running_at IS NOT NULL OR asking IS NOT NULL)`).all();
+export async function waitPass(db: DatabaseSync, peer: Pick<Peer, 'waits' | 'waiting'>, signal?: AbortSignal, away = new Away()): Promise<boolean> {
+  const rows = db.prepare(`SELECT id,session_id,machine FROM ticket WHERE lifecycle='active' AND approved_at IS NOT NULL AND session_id IS NOT NULL
+    AND (chat_running_at IS NOT NULL OR asking IS NOT NULL)`).all().filter((row) => !away.has(row.machine));
   if (!rows.length) return false;
   const listed = await peer.waits(signal);
   let moved = false;
   for (const row of rows) {
+    if (away.has(row.machine)) continue;
     let wait;
     try { wait = await peer.waiting(String(row.session_id), signal, listed); }
-    catch (error) { if ((error as { resource?: unknown }).resource === 'session') continue; throw error; }
+    catch (error) { if ((error as { resource?: unknown }).resource === 'session') continue;
+      if (typeof row.machine === 'string' && !signal?.aborted) { away.mark(row.machine); continue; }
+      throw error;
+    }
     moved = transaction(db, () => {
       const current = (db.prepare('SELECT asking FROM ticket WHERE id=?').get(row.id!)?.asking ?? null) as string | null;
       const next = askingValue(current, wait);
@@ -181,15 +196,16 @@ export function startSessionEvents(cfg: Config, db: DatabaseSync, options: { wak
   due?: () => void; peer?: () => Pick<Peer, 'events'>; idleMs?: number; maxBackoffMs?: number;
   waitPeer?: () => Pick<Peer, 'waits' | 'waiting'>; waitMs?: number }) {
   const controller = new AbortController();
-  const peer = options.peer ?? (() => connect(cfg, { timeoutMs: 2_147_483_647 }));
+  const peer = options.peer ?? (() => connectFor(cfg, db, { timeoutMs: 2_147_483_647 }));
   const idleMs = options.idleMs ?? 60_000, maxBackoffMs = options.maxBackoffMs ?? 30_000;
   // One client for the wait watch, so its OpenChamber sign-in is kept between passes
+  const away = new Away();
   let waitClient: Pick<Peer, 'waits' | 'waiting'> | undefined, watching = false, watchFailures = 0;
   const watch = setInterval(() => {
     if (watching || controller.signal.aborted) return;
     watching = true;
-    waitClient ??= (options.waitPeer ?? (() => connect(cfg, cfg.opencode.timeout_seconds === undefined ? {} : { timeoutMs: cfg.opencode.timeout_seconds * 1000 })))();
-    void waitPass(db, waitClient, controller.signal).then((moved) => { watchFailures = 0; if (moved) options.wake(); }, (error: unknown) => {
+    waitClient ??= (options.waitPeer ?? (() => connectFor(cfg, db, cfg.opencode.timeout_seconds === undefined ? {} : { timeoutMs: cfg.opencode.timeout_seconds * 1000 })))();
+    void waitPass(db, waitClient, controller.signal, away).then((moved) => { watchFailures = 0; if (moved) options.wake(); }, (error: unknown) => {
       if (!controller.signal.aborted && watchFailures++ === 0) options.log({ source: 'daemon', code: 'waits.retry', message: String((error as Error)?.message ?? error).slice(0, 200) });
     }).finally(() => { watching = false; });
   }, options.waitMs ?? 10_000);

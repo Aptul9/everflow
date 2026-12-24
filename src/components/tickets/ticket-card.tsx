@@ -345,6 +345,7 @@ export function TicketCard(props: {
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
         <Badge className={cn('border-transparent px-1.5 text-[11px]', style.badge)}>{ticket.lifecycle === 'proposed' ? 'Proposed' : ticket.stage}</Badge>
         {ticket.lifecycle === 'proposed' && ticket.stage === 'Failed' && <Badge variant="destructive" className="px-1.5 text-[11px]">Failed</Badge>}
+        {ticket.machine && <Badge variant="outline" title={`Its chat runs on ${ticket.machine}`} className="px-1.5 text-[11px]">{ticket.machine}</Badge>}
         {ticket.lead && <Badge variant="outline" title={leadLabels[ticket.lead][1]} className="px-1.5 text-[11px]">{leadLabels[ticket.lead][0]}</Badge>}
         {ticket.confidence !== null && <span className="text-muted-foreground"><span className="font-medium text-foreground tabular-nums">{Math.round(ticket.confidence * 100)}%</span> conf.</span>}
         {ticket.maybe_ticket !== null && <span className="rounded border border-dashed px-1 text-muted-foreground">Maybe #{ticket.maybe_ticket}</span>}

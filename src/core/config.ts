@@ -4,7 +4,7 @@ import { parse as parseToml } from 'smol-toml';
 import { parse as parseJsonc, printParseErrorCode } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { z } from 'zod';
-import { isNotePath } from './policy.ts';
+import { isNotePath, remoteDirectory } from './policy.ts';
 import { utc } from './time.ts';
 
 const positive = z.number().int().positive();
@@ -88,9 +88,21 @@ const configSchema = z.looseObject({
     triage_after: z.string({ error: 'triage_after must be a quoted aware timestamp' }).transform(utc).optional(),
     lookback_minutes: nonnegative.default(0),
   }).prefault({}),
+  // OpenChamber machines paired with the local OpenChamber, which reaches them through its relay or directly
+  machines: z.record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'machine names are kebab-case')
+    .refine((name) => name !== 'events' && name !== 'execution', 'events and execution are reserved names'), z.strictObject({
+    // The machine's id in OpenChamber
+    node: z.string().regex(/^[0-9a-f]{12}$/, 'node is the 12-character machine id of OpenChamber'),
+    // Where the knowledge base is on that machine, told to its chats
+    vault: z.string().min(1).max(1_024).optional(),
+    // provider/model of its new chats, when that machine does not have the model picked on the page
+    model: z.string().regex(/^[\w.-]+\/[\w./:-]+$/, 'model must be provider/model').optional(),
+  })).default({}),
   clients: z.record(z.string().min(1), z.looseObject({
     accounts: z.array(z.string()).default([]), domains: z.array(z.string()).default([]), keywords: z.array(z.string()).default([]),
     directory: z.string().min(1).optional(),
+    // The one machine this client's chats run on, never another: directory is then a path on that machine
+    machine: z.string().min(1).optional(),
     // What is Antonio's work at this client, for triage (trusted text in its system prompt)
     role: z.string().max(2_000).optional(),
     // One lead chat routes this client's relevant messages to its jobs, which start by themselves (core/lead.ts)
@@ -124,6 +136,15 @@ const configSchema = z.looseObject({
   }).prefault({}),
 }).refine((cfg) => !cfg.web.chat_origin || !!cfg.opencode.openchamber_port, {
   path: ['web', 'chat_origin'], message: 'chat_origin needs [opencode] openchamber_port',
+}).superRefine((cfg, context) => {
+  for (const [name, client] of Object.entries(cfg.clients)) {
+    if (client.machine === undefined) continue;
+    const issue = (key: string, message: string) => context.addIssue({ code: 'custom', path: ['clients', name, key], message });
+    if (!Object.hasOwn(cfg.machines, client.machine)) issue('machine', `machine ${client.machine} is not in [machines]`);
+    if (cfg.opencode.url) issue('machine', 'machine needs OpenChamber: leave [opencode] url empty');
+    const path = client.directory?.replaceAll('\\', '/');
+    if (!path || !/^(?:\/|[A-Za-z]:\/)/.test(path) || path.split('/').some((part) => part === '..' || part === '.')) issue('directory', 'a client on a machine needs directory, an absolute path on that machine');
+  }
 });
 
 export type Config = z.infer<typeof configSchema> & { _config_path: string };
@@ -142,7 +163,7 @@ export function loadConfig(path: string): Config {
     triage: { ...cfg.triage, ...(cfg.triage.provider_config_path ? { provider_config_path: resolve(root, cfg.triage.provider_config_path) } : {}) },
     ...(cfg.oe ? { oe: { ...cfg.oe, token_file: resolve(root, cfg.oe.token_file) } } : {}),
     clients: Object.fromEntries(Object.entries(cfg.clients).map(([name, client]) =>
-      [name, { ...client, ...(client.directory ? { directory: resolve(root, client.directory) } : {}) }])),
+      [name, { ...client, ...(client.directory ? { directory: client.machine ? remoteDirectory(cfg.machines[client.machine]!.node, client.directory) : resolve(root, client.directory) } : {}) }])),
   };
 }
 

@@ -33,9 +33,10 @@ export function overviewClients(cfg: Pick<Config, 'initiatives'>): string[] {
   return [...new Set(Object.values(cfg.initiatives).map((initiative) => initiative.client))].filter(safeComponent).sort();
 }
 
-// The client's project folder, else a folder of the client's name in [opencode] directory
+// The client's project folder, else a folder of the client's name in [opencode] directory. Always on this machine: the
+// Overview's chat reads the notes and runs the commands that live here, also for a client whose tickets run elsewhere
 export function clientDirectory(cfg: Pick<Config, 'clients' | 'opencode'>, client: string): string {
-  return cfg.clients[client]?.directory ?? join(cfg.opencode.directory, client);
+  return (cfg.clients[client]?.machine ? undefined : cfg.clients[client]?.directory) ?? join(cfg.opencode.directory, client);
 }
 
 // Newest messages first until the cap, then back in order; one longer message alone is cut

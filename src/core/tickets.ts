@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { clientsFor, isNotePath } from './policy.ts';
+import { clientMachine, clientsFor, isNotePath } from './policy.ts';
 import type { Config } from './config.ts';
 import { transaction } from './db.ts';
 import type { Job } from './jobs.ts';
@@ -61,6 +61,8 @@ export interface Ticket {
   later_at?: string | null;
   owner_wrote_at?: string | null;
   halt?: string | null;
+  // The [machines] name its chat was opened on, null for this machine
+  machine?: string | null;
 }
 
 export interface Message {
@@ -335,6 +337,29 @@ function refMatches(db: DatabaseSync, refs: readonly TicketRef[]): number[] {
   return [...matches].sort((a, b) => a - b);
 }
 
+const SCOPE = 'clients.scope';
+
+// Whose accounts are whose while some client has a machine of its own, kept beside the data because the routing rule below
+// runs without the config
+export function syncMachines(db: DatabaseSync, cfg: Pick<Config, 'clients'>): void {
+  const scope = Object.keys(cfg.clients).some((client) => clientMachine(cfg, client))
+    ? JSON.stringify(Object.fromEntries(Object.entries(cfg.clients).map(([name, client]) => [name, { accounts: client.accounts, domains: client.domains, machine: client.machine }]))) : null;
+  const saved = db.prepare('SELECT value FROM setting WHERE key=?').get(SCOPE)?.value ?? null;
+  if (saved === scope) return;
+  if (scope === null) db.prepare('DELETE FROM setting WHERE key=?').run(SCOPE);
+  else db.prepare('INSERT INTO setting(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(SCOPE, scope, utc());
+}
+
+// A reference two customers share (a ticket key, a pull request) never carries a message to or from a client with a machine of its own
+function crosses(db: DatabaseSync, batch: number, ticket: number): boolean {
+  const saved = db.prepare('SELECT value FROM setting WHERE key=?').get(SCOPE);
+  if (!saved) return false;
+  const cfg = { clients: JSON.parse(String(saved.value)) as Config['clients'] };
+  const clients = batchClients(db, cfg, batch), owner = getTicket(db, ticket).client;
+  if (!clientMachine(cfg, owner) && !clients.some((client) => clientMachine(cfg, client))) return false;
+  return clients.length !== 1 || clients[0] !== owner;
+}
+
 export interface Candidate {
   id: number;
   title: string;
@@ -379,6 +404,8 @@ export function candidates(db: DatabaseSync, cfg: Config, batch: number, at?: st
     if (clients.length && (ticket.client === null || !clients.includes(ticket.client))) return [];
     // Only its lead routes into a lead client's jobs
     if (ticket.client !== null && cfg.clients[ticket.client]?.lead) return [];
+    // A ticket on a machine of its own is offered to its client's messages only
+    if (clientMachine(cfg, ticket.client) && (clients.length !== 1 || clients[0] !== ticket.client)) return [];
     const open = ticket.lifecycle === 'proposed' || ticket.lifecycle === 'active';
     const sameClient = open && (ticket.client === null ? clients.length === 0 : clients.includes(ticket.client));
     const recent = [ticket.created_at, ticket.last_activity_at, ticket.closed_at].some((stamp) => stamp !== null && utc(stamp) >= cutoff);
@@ -448,7 +475,7 @@ export function route(db: DatabaseSync, batch: number, at?: string, reopenDays =
       }
     }
     const context = db.prepare("SELECT ticket FROM ticket_conversation WHERE conversation=? AND kind='context' ORDER BY ticket").all(row.conversation).map((link) => Number(link.ticket));
-    const matches = owner ? [] : refMatches(db, batchRefs(db, row));
+    const matches = owner ? [] : refMatches(db, batchRefs(db, row)).filter((id) => !crosses(db, batch, id));
     if (!owner && matches.length === 1) {
       owner = getTicket(db, matches[0]!);
       db.prepare(`INSERT INTO ticket_conversation(ticket,conversation,kind,"by",created_at) VALUES (?,?,'linked','rule',?)
@@ -499,8 +526,11 @@ export function assessmentPayload(db: DatabaseSync, cfg: Config, batch: number, 
   // A follow-up is judged against its running ticket alone
   const offered = routed.mode === 'follow' ? [] : candidates(db, cfg, batch, at);
   const ids = [...new Set([...offered.map((candidate) => candidate.id), ...(routed.ticket === null ? [] : [routed.ticket])])];
+  // A message of one client never becomes a ticket on another client's machine, nor one of a client with a machine a ticket elsewhere
+  const inferred = batchClients(db, cfg, batch), only = inferred.length === 1 ? inferred[0]! : null;
+  const allowed = Object.keys(cfg.clients).filter((client) => only === null || client === only || !clientMachine(cfg, only) && !clientMachine(cfg, client));
   return { batch, mode: routed.mode, ticket: routed.ticket, conversation_title: row.title, candidates: offered, candidate_ids: ids,
-    allowed_clients: Object.keys(cfg.clients), inferred_clients: batchClients(db, cfg, batch), context_ticket_ids: routed.context,
+    allowed_clients: allowed, inferred_clients: inferred, ...(clientMachine(cfg, only) ? { pinned_client: only } : {}), context_ticket_ids: routed.context,
     min_confidence: cfg.triage.min_confidence, reopen_days: cfg.jobs.reopen_days,
     message_versions: batchMessages(db, batch).map((message) => ({ id: message.id, stored_at: message.stored_at, version: messageVersion(message) })) };
 }
@@ -546,7 +576,7 @@ export function applyDecision(db: DatabaseSync, batch: number, input: unknown): 
     const job = db.prepare("SELECT payload FROM job WHERE kind='triage' AND json_extract(payload,'$.batch')=? ORDER BY id DESC LIMIT 1").get(batch);
     if (!job) throw new TicketError('ticket.conflict', `Batch ${batch} has no offered assessment`);
     const scope = JSON.parse(String(job.payload)) as { conversation_title: string | null; candidate_ids: number[]; allowed_clients: string[]; min_confidence: number;
-      reopen_days: number; message_versions: { id: number; stored_at: string; version: string }[] };
+      reopen_days: number; pinned_client?: string; message_versions: { id: number; stored_at: string; version: string }[] };
     if (!Array.isArray(scope.candidate_ids) || !Array.isArray(scope.allowed_clients) || !Array.isArray(scope.message_versions)) {
       throw new TicketError('ticket.conflict', 'Assessment has no candidate/client/input scope');
     }
@@ -558,6 +588,8 @@ export function applyDecision(db: DatabaseSync, batch: number, input: unknown): 
     if (decision.client !== null && !scope.allowed_clients.includes(decision.client)) throw new TicketError('ticket.invalid-decision', 'Unknown configured client');
     const { raw: suppliedRaw, ...fields } = decision;
     const raw = suppliedRaw ?? JSON.stringify(fields);
+    // Without its client the ticket's chat would open on this machine
+    if (scope.pinned_client) decision.client = scope.pinned_client;
     const previous = db.prepare("SELECT raw FROM triage_log WHERE batch=? AND action IN ('new','update','skip') ORDER BY id DESC LIMIT 1").get(batch);
     if (previous) {
       if (previous.raw !== raw) throw new TicketError('ticket.conflict', 'Batch already has a different assessment');
