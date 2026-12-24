@@ -488,7 +488,7 @@ export async function startRuntime(cfg: Config, db: DatabaseSync, options: Runti
     let stage = 'runtime.schedule';
     try {
       // A laptop that slept: that time does not count towards what a message may wait for its lead
-      if (Date.now() - ticked > 120_000) holdDowntime(db, utc(new Date(ticked).toISOString()));
+      if (Date.now() - ticked > Math.max(120, cfg.jobs.collect_seconds * 3) * 1_000) holdDowntime(db, utc(new Date(ticked).toISOString()));
       ticked = Date.now();
       stage = 'runtime.models'; refreshModels(); checkAccounts();
       stage = 'runtime.initiatives'; refreshOverview(); refreshGuide();

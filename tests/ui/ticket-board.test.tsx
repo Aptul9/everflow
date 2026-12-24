@@ -1443,7 +1443,7 @@ test('tickets disabled retains health and Problems with no work controls; chats 
 
 test('a client with a lead: labelled cards, their own buttons, the lead state and the tickets put aside', async () => {
   const state = uiState();
-  state.groups.needs_you = [card(50, { title: 'Call Elena', lead: 'you' }), card(51, { title: 'Unplaced', lead: 'unrouted' })];
+  state.groups.needs_you = [card(50, { title: 'Call Elena', lead: 'you' }), card(51, { title: 'Unplaced', lead: 'unrouted' }), card(54, { title: 'Second request', lead: 'unrouted', lead_shared: true })];
   state.groups.working = [card(52, { title: 'Rancher review', lead: 'job', lifecycle: 'active', stage: 'Working' })];
   state.skipped = [{ id: 7, title: 'Thanks', source: 'teamsrelay', account: 'me@acme.invalid', outcome: 'not_on_us', created_at: AT, reason: null, lead: true, messages: [] }];
   state.leads = [{ client: 'acme', session_id: 'ses_lead', waiting: 2, since: AT, routing: true, error: null }];
@@ -1458,6 +1458,8 @@ test('a client with a lead: labelled cards, their own buttons, the lead state an
   expect(personal.queryByRole('button', { name: /Discuss/ })).toBeNull();
   expect(unplaced.getByRole('button', { name: 'Start' })).toBeTruthy();
   expect(ticket(51, 'Unplaced').textContent).toContain('not routed');
+  expect(unplaced.getByRole('button', { name: 'Give ticket #51 to the lead' })).toBeTruthy();
+  expect(within(ticket(54, 'Second request')).queryByRole('button', { name: /to the lead$/ })).toBeNull();
   expect(job.getByRole('button', { name: /^Stop/ })).toBeTruthy();
   expect(job.queryByRole('button', { name: /lead$/ })).toBeNull();
   await userEvent.click(job.getByRole('button', { name: 'Later' }));

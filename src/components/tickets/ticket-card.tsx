@@ -384,7 +384,7 @@ export function TicketCard(props: {
         onConfirm={(reason, mute) => post(keys.dismiss, `/api/ticket/${ticket.id}/dismiss`, mute === undefined ? { reason } : { reason, mute_minutes: mute })} />
       {(job || personal) && <Button type="button" variant="outline" size="sm" className={cn('h-9 min-w-0 sm:h-8', job && 'col-span-2')} title="Put aside: no work on it until you resume it or something urgent arrives"
         disabled={props.expired || props.pending.has(keys.later)} onClick={() => { void post(keys.later, `/api/ticket/${ticket.id}/later`).catch(() => {}); }}><CirclePause aria-hidden="true" />Later</Button>}
-      {ticket.lead && ticket.lead !== 'job' && ticket.lifecycle === 'proposed' && <GiveToLead what={`ticket #${ticket.id}`} wide={!personal} disabled={props.expired || props.pending.has(keys.lead)}
+      {ticket.lead && ticket.lead !== 'job' && !ticket.lead_shared && ticket.lifecycle === 'proposed' && <GiveToLead what={`ticket #${ticket.id}`} wide={!personal} disabled={props.expired || props.pending.has(keys.lead)}
         onGive={(note) => post(keys.lead, `/api/ticket/${ticket.id}/lead`, note ? { note } : {})} />}
     </div>}
     {/* A proposal the Overview chat dismissed, never started: back to its column; a ticket the Overview refresh closed: back as it was */}

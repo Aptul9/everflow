@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import * as chat from '../src/core/chat.ts';
 import { prepareStart } from '../src/core/db.ts';
 import { ingest, schedule } from '../src/core/ingest.ts';
-import { claim, enqueue, hasPendingInput, holdsInput } from '../src/core/jobs.ts';
+import { claim, enqueue, hasPendingInput, holdsInput, reclaimExpired } from '../src/core/jobs.ts';
 import * as lead from '../src/core/lead.ts';
 import { applyLeadDecision } from '../src/core/lead-triage.ts';
 import { leadPass } from '../src/core/lead-chat.ts';
@@ -486,4 +486,50 @@ it('second request a started job never read becomes a card of its own when the j
   const card = f.one("SELECT id FROM ticket WHERE lead='unrouted'")[0]!;
   expect(ticketMessages(f.db, Number(card.id)).map((m) => m.text)).toEqual(['Two requests']);
   expect(ticketMessages(f.db, a.job).map((m) => m.text)).toEqual(['Two requests']);
+});
+
+it('start that failed, then Later and Resume, holds nobody after a restart', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['A'], 'A');
+  const hook = f.peer.state.hook!; f.peer.state.hook = (_c, r) => { f.peer.json(r, {}, 503); return true; };
+  await f.run(); f.peer.state.hook = hook;
+  const id = Number(f.one("SELECT id FROM job WHERE kind='start_chat'")[0]!.id);
+  expect(holdsInput(f.db, id)).toBe(true);
+  lead.putLater(f.db, a.job); lead.resumeTicket(f.db, a.job);
+  expect(holdsInput(f.db, id)).toBe(false);
+});
+
+it('failed cancel after a lost answer is tried again', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['Review']);
+  f.peer.state.losePrompt = true; await f.run();
+  lead.putLater(f.db, a.job); f.db.prepare('UPDATE ticket SET halt=NULL').run();
+  let fail = true; chain(f, (c, r) => { if (c.method === 'DELETE' && fail) { fail = false; f.peer.json(r, {}, 503); return true; } return false; });
+  await f.halt();
+  expect({ halt: f.ticket(a.job).halt, inbox: f.peer.admissions.size }).toEqual({ halt: 'later', inbox: 1 });
+  await f.halt();
+  expect({ halt: f.ticket(a.job).halt, inbox: f.peer.admissions.size }).toEqual({ halt: null, inbox: 0 });
+});
+
+it('failed read keeps the mark of a withdrawn input, so it never goes out under the same id', async () => {
+  await using f = await fixture();
+  const q = queue(f.db, 'davide', ['MINE', 'NOT MINE']); const a = lead.openJob(f.db, f.cfg, 'acme', q.messages, { ...fields, title: 'A' }, NOW);
+  f.peer.state.losePrompt = true; await f.run();
+  const b = open(f, 'mail', ['B'], 'B'); f.db.prepare("UPDATE job SET state='done' WHERE ticket=?").run(b.job);
+  lead.moveMessages(f.db, f.cfg, 'acme', [q.messages[1]!], b.job); await f.halt();
+  let down = true; chain(f, (c, r) => { if (down && c.method === 'GET' && c.url.pathname.endsWith('/message')) { down = false; f.peer.json(r, {}, 503); return true; } return false; });
+  await f.run(); await f.run(); schedule(f.db, f.cfg); await f.run();
+  const sent = f.prompts().filter((p) => p.text.includes('MINE') && f.db.prepare('SELECT ticket FROM turn WHERE prompt_id=?').get(p.id)!.ticket === a);
+  expect(new Set(sent.map((p) => p.id)).size).toBe(sent.length);
+  const [around, own] = sent.at(-1)!.text.split('Messages of this job:');
+  expect(around).toContain('do not work on it');
+  expect(own).toContain('MINE');
+  expect(own).not.toContain('NOT MINE');
+});
+
+it('slot of a Later job is free again after the daemon died in its start', async () => {
+  await using f = await fixture();
+  const a = open(f, 'davide', ['A']); claim(f.db, f.cfg, 'run'); lead.putLater(f.db, a.job);
+  reclaimExpired(f.db, new Date(Date.now() + 3_600_000).toISOString());
+  expect(f.one('SELECT state,reserved_at FROM job')).toEqual([{ state: 'queued', reserved_at: null }]);
 });

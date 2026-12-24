@@ -60,6 +60,8 @@ export interface TicketCard {
   fresh: 'new' | 'updated' | null;
   // Client with a lead: a job of its own, a request only Antonio can carry out, or messages the lead did not place in time
   lead?: 'job' | 'you' | 'unrouted' | null;
+  // Quotes messages another job keeps: the lead has them already, so Give to lead is not offered
+  lead_shared?: boolean;
   // Put aside since then, with the messages that arrived meanwhile
   later_at?: string | null;
   later_messages?: number;

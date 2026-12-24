@@ -147,13 +147,18 @@ export function hasPendingInput(db: DatabaseSync, ticket: number, except = -1, r
 // the input of a ticket put aside: neither moves on its own soon, and other tickets do not wait for it
 export function holdsInput(db: DatabaseSync, id: number, at?: string): boolean {
   return !db.prepare(`SELECT 1 FROM job j JOIN turn t ON t.id=j.turn_id WHERE j.id=? AND j.state='queued' AND j.next_at>? AND t.kind='recovery' AND t.state='prepared'`).get(id, utc(at))
-    && !db.prepare("SELECT 1 FROM job j JOIN ticket t ON t.id=j.ticket WHERE j.id=? AND j.state='queued' AND j.kind IN ('start_chat','forward') AND t.later_at IS NOT NULL").get(id);
+    && !db.prepare("SELECT 1 FROM job j JOIN ticket t ON t.id=j.ticket WHERE j.id=? AND j.state='queued' AND j.kind IN ('start_chat','forward') AND t.later_at IS NOT NULL").get(id)
+    // Put aside and resumed since: it gave its slot back and nothing of it was sent, so it is new input itself
+    && !db.prepare("SELECT 1 FROM job WHERE id=? AND state='queued' AND kind IN ('start_chat','forward') AND turn_id IS NULL AND reserved_at IS NULL").get(id);
 }
 
 export function reclaimExpired(db: DatabaseSync, at?: string): void {
   const now = utc(at);
   db.prepare(`UPDATE job SET state='queued',lease_until=NULL,lease_token=NULL,run_id=NULL,updated_at=?
     WHERE state='running' AND lease_until<=?`).run(now, now);
+  // A daemon that died while a ticket was put aside: its unsent input waits without a slot
+  db.prepare(`UPDATE job SET reserved_at=NULL WHERE state='queued' AND turn_id IS NULL AND reserved_at IS NOT NULL AND kind IN ('start_chat','forward')
+    AND ticket IN (SELECT id FROM ticket WHERE later_at IS NOT NULL)`).run();
 }
 
 export function claim(db: DatabaseSync, cfg: Config, runId: string, at?: string, options: { runtime?: boolean; inputReady?: boolean } = {}): Job | null {
