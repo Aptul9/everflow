@@ -102,6 +102,39 @@ export function retireAccounts(db: DatabaseSync, source: string, read: readonly 
   });
 }
 
+// The relay replays its saved messages from a floor that never moves, so a listed account keeps the moment it was switched on:
+// what it got before is history. null has none: the accounts read before this was kept, and all of a store with no messages yet.
+export function accountStarts(db: DatabaseSync, source: string, read: ReadonlySet<string>, at?: string): Map<string, string | null> {
+  parse(sourceSchema, source);
+  return transaction(db, () => {
+    const key = `source.accounts:${source}`, now = utc(at);
+    const row = db.prepare('SELECT value FROM setting WHERE key=?').get(key);
+    const saved = row ? JSON.parse(String(row.value)) as Record<string, string | null> : null;
+    const stored = new Set(db.prepare('SELECT DISTINCT lower(account) AS account FROM conversation WHERE source=?').all(source).map((item) => String(item.account)));
+    const starts = new Map([...read].map((account) => [account,
+      saved ? Object.hasOwn(saved, account) ? saved[account]! : now : !stored.size || stored.has(account) ? null : now] as const));
+    const value = JSON.stringify(Object.fromEntries(starts));
+    if (value !== row?.value) db.prepare('INSERT INTO setting(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').run(key, value, now);
+    return starts;
+  });
+}
+
+// Messages sent before their account was switched on are stored for triage and the chats to read, open nothing and stay off the board
+function settleHistory(db: DatabaseSync, now: string): void {
+  for (const row of db.prepare("SELECT key,value FROM setting WHERE key GLOB 'source.accounts:*'").all()) {
+    const source = String(row.key).slice('source.accounts:'.length);
+    for (const [account, start] of Object.entries(JSON.parse(String(row.value)) as Record<string, string | null>)) {
+      if (start === null) continue;
+      const earlier = db.prepare(`SELECT m.id,m.conversation,m.sent_at FROM message m JOIN conversation c ON c.id=m.conversation
+        WHERE m.batch IS NULL AND c.source=? AND lower(c.account)=? ORDER BY m.id`).all(source, account).filter((message) => utc(String(message.sent_at)) < start);
+      for (const conversation of new Set(earlier.map((message) => Number(message.conversation)))) {
+        const batch = db.prepare("INSERT INTO batch(conversation,state,created_at,done_at,outcome,cleared_at) VALUES (?,'done',?,?,'backlog',?)").run(conversation, now, now, now).lastInsertRowid;
+        for (const message of earlier) if (Number(message.conversation) === conversation) db.prepare('UPDATE message SET batch=? WHERE id=?').run(batch, message.id!);
+      }
+    }
+  }
+}
+
 export function ingest(db: DatabaseSync, record: unknown): boolean {
   if (!record || typeof record !== 'object' || Array.isArray(record)) throw new IngestError('record must be an object');
   if ('checkpoint' in record) {
@@ -238,6 +271,7 @@ export function schedule(db: DatabaseSync, cfg: Config, at?: string): number[] {
     const scheduled = new Set<number>();
     syncLeads(db, cfg);
     syncMachines(db, cfg);
+    settleHistory(db, now);
     for (const conversation of db.prepare('SELECT DISTINCT c.id,c.source FROM conversation c JOIN message m ON m.conversation=c.id WHERE m.batch IS NULL ORDER BY c.id').all()) {
       const pending = db.prepare("SELECT id,sent_at,sender_is_me,json_extract(ref,'$.mentions_me') AS mention,json_extract(ref,'$.replies_to_me') AS reply FROM message WHERE conversation=? AND batch IS NULL ORDER BY id").all(conversation.id!);
       const last = pending.map((message) => utc(String(message.sent_at))).sort().at(-1)!;

@@ -56,6 +56,41 @@ test('a source account list stores only listed accounts and keeps checkpoint cov
   expect(storedAccounts(every)).toEqual(['off@example.invalid', 'on@example.invalid']);
 });
 
+test('a relay account switched on later keeps its earlier messages as history, the accounts already read go on as they were', () => {
+  const f = instance('[sources.teamsrelay]\nenabled = true\naccounts = ["old@example.invalid"]\n');
+  using db = openDb(f.path);
+  sourceStart(db, f.cfg, 'teamsrelay', AT);
+  const relay = (account: string, id: string, sent_at: string) => line({ ...message(account, id), source: 'teamsrelay', sent_at });
+  const reader = (...accounts: string[]) => createSourceReader(db, { ...f.cfg, sources: { teamsrelay: { enabled: true, accounts } } }, 'teamsrelay');
+  const starts = () => JSON.parse(String(db.prepare("SELECT value FROM setting WHERE key='source.accounts:teamsrelay'").get()!.value)) as Record<string, string | null>;
+  const outcomes = () => Object.fromEntries(db.prepare('SELECT m.native_id,b.outcome,b.cleared_at FROM message m LEFT JOIN batch b ON b.id=m.batch').all()
+    .map((row) => [row.native_id, row.outcome === 'backlog' && row.cleared_at ? 'history' : row.outcome]));
+  const soon = new Date(Date.now() + 1000).toISOString(), after = new Date(Date.now() + 3_600_000).toISOString();
+  // A new store has no history
+  reader('old@example.invalid').stdout(relay('old@example.invalid', 'old-1', AT));
+  expect(starts()).toEqual({ 'old@example.invalid': null });
+  // A store of before the switch times were kept: the account with messages goes on as it was
+  db.prepare("DELETE FROM setting WHERE key='source.accounts:teamsrelay'").run();
+  const both = reader('old@example.invalid', 'New@example.invalid');
+  both.stdout(relay('new@example.invalid', 'new-1', later(5)));
+  both.stdout(relay('new@example.invalid', 'new-2', soon));
+  schedule(db, f.cfg, after);
+  expect(outcomes()).toEqual({ 'old-1': 'triage', 'new-1': 'history', 'new-2': 'triage' });
+  expect(db.prepare("SELECT COUNT(*) AS n FROM job WHERE kind='triage'").get()!.n).toBe(2);
+  // An earlier message that arrives or is edited later is history too, and the next start keeps the moment
+  const kept = starts();
+  const again = reader('old@example.invalid', 'new@example.invalid');
+  expect(starts()).toEqual(kept);
+  again.stdout(relay('new@example.invalid', 'new-3', later(6)));
+  again.stdout(line({ ...message('new@example.invalid', 'new-1', { text: 'Edited' }), source: 'teamsrelay', sent_at: later(5) }));
+  schedule(db, f.cfg, after);
+  expect(outcomes()).toMatchObject({ 'new-1': 'history', 'new-3': 'history' });
+  // Off and on again starts anew
+  reader('new@example.invalid');
+  reader('old@example.invalid', 'new@example.invalid');
+  expect(starts()['old@example.invalid']).not.toBeNull();
+});
+
 test('a checkpoint with failed accounts marks the source and the read accounts ok, the failed one keeps its error and cursor', () => {
   const f = instance('[sources.teams]\nenabled = true\n');
   using db = openDb(f.path);

@@ -14,7 +14,7 @@ import type { ChatOptions } from './chat.ts';
 import { transaction } from './db.ts';
 import { bounded, childEnvironment, DaemonError } from './daemon.ts';
 import type { OwnedProcess } from './daemon.ts';
-import { ingest, IngestError, retireAccounts, schedule, sourceStart } from './ingest.ts';
+import { accountStarts, ingest, IngestError, retireAccounts, schedule, sourceStart } from './ingest.ts';
 import { claim, complete, defer, enqueue, fail, hasPendingInput, healthError, healthOk, holdsInput, owns, reclaimExpired, startRenewal } from './jobs.ts';
 import type { Job } from './jobs.ts';
 import { handleTriage } from './kb-agent.ts';
@@ -204,6 +204,7 @@ com.abi-layout com.initialize com.closed com.unowned com.unowned-point com.clean
 export function createSourceReader(db: DatabaseSync, cfg: Config, source: Source, log: Log = silent) {
   const publish: Log = (event) => log({ at: utc(), ...event });
   const allowed = sourceAccounts(cfg, source);
+  if (allowed !== null && source === 'teamsrelay') accountStarts(db, source, allowed);
   // Messages of accounts switched off are dropped unstored; inventory and checkpoints still keep coverage complete.
   const off = (value: unknown) => {
     const item = value as Record<string, unknown>;

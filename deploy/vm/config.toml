@@ -67,17 +67,25 @@ self_id = "106667757313110503323"
 [sources.gmail]
 enabled = false
 
-# Clients here: roar (2026-11-15), notarify and npo (2026-11-15), gpi (2026-11-30); their accounts are off the laptop instance's lists.
+# Clients here: roar (2026-11-15), notarify and npo (2026-11-15), gpi (2026-11-30), zurich (2026-12-25, Teams only); their accounts are off
+# the laptop instance's lists.
 # The relay slots read are those of the Teams relay administrator the endpoint acts for.
 [sources.teamsrelay]
 enabled = true
 poll_seconds = 30
-accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com"]
+accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com", "a.maritato@zurich.com"]
 
 [sources.oemail]
 enabled = true
 poll_seconds = 60
 accounts = ["antonio.maritato@roarinc.com", "antonio.maritato@notarify.io", "antonio.maritato@nposervices.com"]
+
+# The Zurich PC (VSZASDMCPCJ261A), paired with the OpenChamber here: Zurich's chats open there and its own knowledge base is read there
+[machines.zurich]
+node = "1e4a7102142b"
+vault = "C:/Users/A.MARITATO/OneDrive - Zurich Insurance/Documents/Vault"
+guide = "PARA layout, Zurich only. 01_Projects/<slug>.md is one page per project with Status, Log, Blockers and Traps (gfdh-zts-onboarding, gf-platform-operations); 01_Projects/Board.md is the task board. 02_Areas/zurich-workplace/ holds how the Zurich workplace is used, 03_Resources/gfdh-docs/ the GFDH reference documents, 05_Daily/YYYY-MM-DD.md daily activity. Search people, system names, GFDH and ticket keys; one or two words per query work best. Prefer 01_Projects and 02_Areas notes for kb_notes."
+model = "meridian-auto/claude-opus-5-6"
 
 # Client settings as on the laptop instance; directory = the VM folder their chats open in
 [clients.roar]
@@ -137,8 +145,11 @@ keywords = ["cgm"]
 directory = "/home/aptul4ever/everflow-chats/calls"
 
 [clients.zurich]
+accounts = ["a.maritato@zurich.com"]
+domains = ["zurich.com"]
 keywords = ["zurich"]
-directory = "/home/aptul4ever/everflow-chats/calls"
+machine = "zurich"
+directory = "C:/Users/A.MARITATO/Downloads/zts"
 
 [clients.agap2]
 keywords = ["agap2", "sisal"]
